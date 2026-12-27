@@ -45,6 +45,57 @@ internal object ReleaseGeometry {
     val titleMetadataGap = 3.dp
     val rowHeight = trackArt + rowVertical * 2
 
+    // Five actions (Shuffle, Play, Search, Like, Download all) must fit a 360dp screen.
+    private val compactActionSize = 46.dp
+    private val compactActionGap = 8.dp
+    private val compactRowHorizontalPadding = 14.dp
+    private val compactPlayHorizontalPadding = 16.dp
+    private val compactPlayIconSize = 22.dp
+    private val compactPlayIconGap = 4.dp
+    private val defaultPlayHorizontalPadding = 26.dp
+    private val defaultPlayIconSize = 26.dp
+    private val defaultPlayIconGap = 8.dp
+    private val playLabelWidth = 32.dp
+
+    data class ActionRowMetrics(
+        val circleSize: Dp,
+        val gap: Dp,
+        val rowHorizontalPadding: Dp,
+        val playHorizontalPadding: Dp,
+        val playIconSize: Dp,
+        val playIconGap: Dp,
+    )
+
+    fun actionRowMetrics(actionCount: Int): ActionRowMetrics =
+        if (actionCount >= 5) ActionRowMetrics(
+            circleSize = compactActionSize,
+            gap = compactActionGap,
+            rowHorizontalPadding = compactRowHorizontalPadding,
+            playHorizontalPadding = compactPlayHorizontalPadding,
+            playIconSize = compactPlayIconSize,
+            playIconGap = compactPlayIconGap,
+        ) else ActionRowMetrics(
+            circleSize = actionSize,
+            gap = actionGap,
+            rowHorizontalPadding = HEADER_GUTTER,
+            playHorizontalPadding = defaultPlayHorizontalPadding,
+            playIconSize = defaultPlayIconSize,
+            playIconGap = defaultPlayIconGap,
+        )
+
+    /** Estimated footprint of the header action row, including side padding and gaps. */
+    fun actionRowWidth(actionCount: Int, labelWidth: Dp = playLabelWidth): Dp {
+        if (actionCount <= 0) return 0.dp
+        val metrics = actionRowMetrics(actionCount)
+        val circles = (actionCount - 1).coerceAtLeast(0)
+        val playWidth = metrics.playHorizontalPadding * 2 +
+            metrics.playIconSize + metrics.playIconGap + labelWidth
+        return metrics.rowHorizontalPadding * 2 +
+            metrics.circleSize * circles +
+            playWidth +
+            metrics.gap * (actionCount - 1)
+    }
+
     fun heroHeight(width: Dp, height: Dp): Dp = (width / SLEEVE_RATIO).coerceAtMost(height * 0.60f)
     fun rowCount(available: Dp): Int = kotlin.math.ceil((available / rowHeight).coerceAtLeast(0f).toDouble()).toInt().coerceIn(1, 10)
 }

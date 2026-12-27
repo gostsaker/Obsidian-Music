@@ -9,6 +9,8 @@ import com.varun.obsidian.core.music.FolderDetails
 import com.varun.obsidian.core.playback.PlaybackController
 import com.varun.obsidian.core.playback.QueueSourceType
 import dagger.hilt.android.lifecycle.HiltViewModel
+import com.varun.obsidian.core.data.local.PlaylistTrackEntity
+import com.varun.obsidian.core.data.repository.DownloadRepository
 import com.varun.obsidian.core.data.repository.PlaylistRepository
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,7 +48,8 @@ sealed class FolderUiState {
 class FolderViewModel @Inject constructor(
     private val musicService: MusicService,
     private val playlistRepository: PlaylistRepository,
-    private val playbackController: PlaybackController
+    private val playbackController: PlaybackController,
+    private val downloadRepository: DownloadRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow<FolderUiState>(FolderUiState.Loading)
@@ -301,6 +304,27 @@ class FolderViewModel @Inject constructor(
         }
     }
 
+    fun downloadRemotePlaylist(onMessage: (String) -> Unit) {
+        val blocked = remotePlaylistDownloadBlockReason(_uiState.value as? FolderUiState.Success)
+        if (blocked != null) {
+            onMessage(blocked)
+            return
+        }
+        viewModelScope.launch {
+            val state = _uiState.value as? FolderUiState.Success
+            val reason = remotePlaylistDownloadBlockReason(state)
+            if (reason != null || state == null) {
+                onMessage(reason ?: "Playlist is still loading. Try again when it finishes.")
+                return@launch
+            }
+            downloadRepository.enqueueBatchFolderDownload(
+                playlistName = state.title.ifBlank { "Playlist" },
+                tracks = state.tracks.map(::remotePlaylistTrackEntity),
+                onMessage = onMessage
+            )
+        }
+    }
+
     fun playTrack(
         track: SearchResult,
         list: List<SearchResult>,
@@ -413,3 +437,21 @@ internal fun finishRemotePlaylist(previous: FolderUiState.Success?, complete: Fo
 
 internal fun canPlayPartialRemoteRow(sourceType: QueueSourceType, selectedRow: Boolean, snapshotContainsTrack: Boolean): Boolean =
     sourceType == QueueSourceType.REMOTE_PLAYLIST && selectedRow && snapshotContainsTrack
+
+/** Remote playlists can only be downloaded once every page has finished loading. */
+internal fun remotePlaylistDownloadBlockReason(state: FolderUiState.Success?): String? = when {
+    state == null -> "Playlist is still loading. Try again when it finishes."
+    state.isLoadingMore -> "Playlist is still loading. Try again when all tracks are loaded."
+    state.continuationIncomplete -> "Playlist is incomplete. Retry loading before downloading."
+    state.tracks.isEmpty() -> "No songs to download in '${state.title.ifBlank { "Playlist" }}'."
+    else -> null
+}
+
+internal fun remotePlaylistTrackEntity(track: SearchResult): PlaylistTrackEntity = PlaylistTrackEntity(
+    playlistId = 0L,
+    videoId = track.videoId,
+    title = track.title,
+    artist = track.uploader.ifBlank { "Unknown" },
+    thumbnailUrl = track.thumbnailUrl,
+    recordingLanguage = track.recordingLanguage
+)

@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
@@ -492,6 +493,8 @@ internal fun ReleaseHeader(
     onSearch: () -> Unit,
     onArtistClick: ((String) -> Unit)? = null,
     releaseResult: SearchResult? = null,
+    onDownload: (() -> Unit)? = null,
+    downloadEnabled: Boolean = true,
 ) {
     ReleaseHeaderFrame(artHeight) {
             Text(
@@ -539,13 +542,15 @@ internal fun ReleaseHeader(
             }
 
             if (songs.isNotEmpty()) {
-                val circleSize = ReleaseGeometry.actionSize
+                val actionCount = 3 + (if (releaseResult != null) 1 else 0) + (if (onDownload != null) 1 else 0)
+                val metrics = ReleaseGeometry.actionRowMetrics(actionCount)
+                val circleSize = metrics.circleSize
                 Spacer(Modifier.height(ReleaseGeometry.actionTop))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = HEADER_GUTTER),
-                    horizontalArrangement = Arrangement.spacedBy(ReleaseGeometry.actionGap, Alignment.CenterHorizontally),
+                        .padding(horizontal = metrics.rowHorizontalPadding),
+                    horizontalArrangement = Arrangement.spacedBy(metrics.gap, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // Shuffle Circle Button
@@ -574,7 +579,7 @@ internal fun ReleaseHeader(
                             .background(ObsidianChrome.detailInk)
                             .pressableScale(hapticsEnabled = false)
                             .tapHapticClickable(onClick = onPlay)
-                            .padding(horizontal = 26.dp),
+                            .padding(horizontal = metrics.playHorizontalPadding),
                         contentAlignment = Alignment.Center
                     ) {
                         Row(
@@ -585,13 +590,14 @@ internal fun ReleaseHeader(
                                 imageVector = Icons.Rounded.PlayArrow,
                                 contentDescription = "Play",
                                 tint = ObsidianChrome.neutral(Color.Black, Color.White),
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(metrics.playIconSize)
                             )
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(metrics.playIconGap))
                             Text(
                                 text = "Play",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = ObsidianChrome.neutral(Color.Black, Color.White)
+                                color = ObsidianChrome.neutral(Color.Black, Color.White),
+                                maxLines = 1
                             )
                         }
                     }
@@ -628,6 +634,29 @@ internal fun ReleaseHeader(
                                 track = relTrack,
                                 iconSize = 22.dp,
                                 showBackground = false
+                            )
+                        }
+                    }
+
+                    // Download all Circle Button (online playlists only)
+                    onDownload?.let { download ->
+                        Box(
+                            modifier = Modifier
+                                .size(circleSize)
+                                .clip(CircleShape)
+                                .background(ObsidianChrome.detailInk.copy(alpha = if (downloadEnabled) 0.14f else 0.07f))
+                                .pressableScale(enabled = downloadEnabled, hapticsEnabled = false)
+                                .tapHapticClickable(
+                                    enabled = downloadEnabled,
+                                    onClick = download
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FileDownload,
+                                contentDescription = "Download all",
+                                tint = ObsidianChrome.detailInk.copy(alpha = if (downloadEnabled) 1f else 0.38f),
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }

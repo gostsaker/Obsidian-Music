@@ -2,6 +2,7 @@ package com.varun.obsidian.features.album
 
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReleaseGeometryTest {
@@ -20,5 +21,10 @@ class ReleaseGeometryTest {
         assertEquals(1, ReleaseGeometry.rowCount(0.dp))
         assertEquals(3, ReleaseGeometry.rowCount(175.dp))
         assertEquals(10, ReleaseGeometry.rowCount(1200.dp))
+    }
+
+    @Test
+    fun fiveHeaderActionsFitA360dpWideScreen() {
+        assertTrue(ReleaseGeometry.actionRowWidth(5) <= 360.dp)
     }
 }

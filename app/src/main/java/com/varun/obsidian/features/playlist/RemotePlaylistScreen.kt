@@ -221,7 +221,15 @@ fun RemotePlaylistScreen(
                                         onSearch = {
                                             searching = !searching
                                             if (!searching) query = ""
-                                        }
+                                        },
+                                        onDownload = {
+                                            viewModel.downloadRemotePlaylist { msg ->
+                                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                                            }
+                                        },
+                                        downloadEnabled = state.tracks.isNotEmpty() &&
+                                            !state.isLoadingMore &&
+                                            !state.continuationIncomplete
                                     )
                                 }
 
