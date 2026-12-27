@@ -3,6 +3,7 @@ package com.varun.obsidian.features.library
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.varun.obsidian.core.data.local.DownloadEntity
 import com.varun.obsidian.core.data.local.PlaylistEntity
 import com.varun.obsidian.core.data.local.PlaylistTrackEntity
 import com.varun.obsidian.core.data.repository.PlaylistRepository
@@ -16,12 +17,15 @@ import com.varun.obsidian.core.data.repository.DownloadRepository
 import com.varun.obsidian.core.download.DownloadManager
 import com.varun.obsidian.core.playback.PlaybackController
 import com.varun.obsidian.core.playback.QueueSourceType
+import com.varun.obsidian.core.utils.ObsidianLog
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -48,6 +52,11 @@ class PlaylistViewModel @Inject constructor(
 
     private val _tracks = MutableStateFlow<List<PlaylistTrackEntity>>(emptyList())
     val tracks: StateFlow<List<PlaylistTrackEntity>> = _tracks.asStateFlow()
+
+    /** Download state scoped to this folder, including per-folder cancellations of shared songs. */
+    val downloads: Flow<List<DownloadEntity>> =
+        if (playlistId == -1L) flowOf(emptyList())
+        else downloadRepository.getDownloadsForFolder(playlistId)
 
     private val _recommendations = MutableStateFlow<List<SearchResult>>(emptyList())
     val recommendations: StateFlow<List<SearchResult>> = _recommendations.asStateFlow()
@@ -283,23 +292,76 @@ class PlaylistViewModel @Inject constructor(
     fun retryDownload(track: PlaylistTrackEntity) {
         val current = _playlist.value ?: return
         if (!current.isDownloadFolder) return
-        val folderName = current.name
         val currentPlaylistId = playlistId
         viewModelScope.launch {
             if (currentPlaylistId == -1L) return@launch
-            downloadManager.startDownload(
+            downloadRepository.enqueueSingleTrackDownload(
+                folderId = currentPlaylistId,
                 videoId = track.videoId,
                 title = track.title,
                 artist = track.artist,
                 thumbnailUrl = track.thumbnailUrl,
-                playlistName = folderName,
-                folderId = currentPlaylistId,
-                onComplete = {
-                    if (currentPlaylistId != -1L) {
-                        downloadRepository.reconcileFolderSyncState(currentPlaylistId)
-                    }
-                }
             )
+        }
+    }
+
+    fun cancelTrackDownload(track: PlaylistTrackEntity, onResult: (Boolean) -> Unit = {}) {
+        if (playlistId == -1L) {
+            onResult(false)
+            return
+        }
+        viewModelScope.launch {
+            val cancelled = try {
+                downloadRepository.cancelTrackDownload(
+                    folderId = playlistId,
+                    videoId = track.videoId,
+                    title = track.title,
+                    artist = track.artist,
+                    thumbnailUrl = track.thumbnailUrl,
+                )
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                ObsidianLog.w("PlaylistViewModel", "Unable to cancel download for ${track.videoId}: ${ObsidianLog.describe(e)}")
+                false
+            }
+            onResult(cancelled)
+        }
+    }
+
+    fun cancelSelectedDownloads(tracks: List<PlaylistTrackEntity>, onResult: (Int) -> Unit = {}) {
+        if (playlistId == -1L || tracks.isEmpty()) {
+            onResult(0)
+            return
+        }
+        viewModelScope.launch {
+            val cancelled = try {
+                downloadRepository.cancelTracksInFolder(
+                    folderId = playlistId,
+                    videoIds = tracks.map { it.videoId },
+                )
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                ObsidianLog.w("PlaylistViewModel", "Unable to cancel selected downloads: ${ObsidianLog.describe(e)}")
+                0
+            }
+            onResult(cancelled)
+        }
+    }
+
+    fun cancelFolderDownload(onResult: (Int) -> Unit = {}) {
+        if (playlistId == -1L) {
+            onResult(0)
+            return
+        }
+        viewModelScope.launch {
+            val cancelled = try {
+                downloadRepository.cancelFolderDownloads(playlistId)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                ObsidianLog.w("PlaylistViewModel", "Unable to cancel playlist download: ${ObsidianLog.describe(e)}")
+                0
+            }
+            onResult(cancelled)
         }
     }
 

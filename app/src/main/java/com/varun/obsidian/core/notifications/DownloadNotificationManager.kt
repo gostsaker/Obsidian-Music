@@ -12,9 +12,17 @@ import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.varun.obsidian.BuildConfig
 import com.varun.obsidian.core.utils.ObsidianLog
 
 data class DownloadNotificationFailure(val title: String, val reason: String)
+
+data class DownloadCancelTarget(
+    val videoId: String,
+    val title: String,
+    val folderId: Long,
+    val folderName: String,
+)
 
 internal fun formatDownloadSummary(
     completed: Int,
@@ -47,6 +55,7 @@ internal fun formatDownloadFailureDetails(failed: List<DownloadNotificationFailu
 object DownloadNotificationManager {
     private const val TAG = "DownloadNotifications"
     internal const val CHANNEL_ID = "OBSIDIAN_DOWNLOADS"
+    val ACTION_CANCEL_DOWNLOADS = "${BuildConfig.APPLICATION_ID}.action.CANCEL_DOWNLOADS"
     private const val NOTIFICATION_ID = 4101
     private const val THROTTLE_MS = 900L
 
@@ -55,6 +64,7 @@ object DownloadNotificationManager {
         val title: String,
         val artist: String,
         val folderId: Long,
+        val folderName: String,
         val progress: Float = 0f,
         val status: String = "PENDING",
     )
@@ -103,13 +113,13 @@ object DownloadNotificationManager {
 
     /** Pre-registers a batch so the denominator ("3 of 20") is stable from the first update. */
     @Synchronized
-    fun prepareBatch(folderId: Long, tracks: List<Triple<String, String, String>>) {
+    fun prepareBatch(folderId: Long, folderName: String, tracks: List<Triple<String, String, String>>) {
         if (tracks.isEmpty()) return
         val state = ensureSession()
         for ((videoId, title, artist) in tracks) {
             if (videoId.isBlank()) continue
             if (state.active.containsKey(videoId)) continue
-            state.active[videoId] = ActiveDownload(videoId, title, artist, folderId)
+            state.active[videoId] = ActiveDownload(videoId, title, artist, folderId, folderName)
             state.total += 1
             if (state.currentVideoId == null) state.currentVideoId = videoId
         }
@@ -117,7 +127,13 @@ object DownloadNotificationManager {
     }
 
     @Synchronized
-    fun onDownloadStarted(videoId: String, title: String, artist: String, folderId: Long) {
+    fun onDownloadStarted(
+        videoId: String,
+        title: String,
+        artist: String,
+        folderId: Long,
+        folderName: String = "",
+    ) {
         if (videoId.isBlank()) return
         val state = ensureSession()
         val existing = state.active[videoId]
@@ -126,13 +142,23 @@ object DownloadNotificationManager {
                 title = title.ifBlank { existing.title },
                 artist = artist.ifBlank { existing.artist },
                 folderId = folderId,
+                folderName = folderName.ifBlank { existing.folderName },
             )
         } else {
-            state.active[videoId] = ActiveDownload(videoId, title, artist, folderId)
+            state.active[videoId] = ActiveDownload(videoId, title, artist, folderId, folderName)
             state.total += 1
         }
         state.currentVideoId = videoId
         postProgress(force = true)
+    }
+
+    /** Switches the folder shown for a shared transfer after another folder detached. */
+    @Synchronized
+    fun onFolderChanged(videoId: String, folderId: Long, folderName: String) {
+        val state = session ?: return
+        val existing = state.active[videoId] ?: return
+        state.active[videoId] = existing.copy(folderId = folderId, folderName = folderName)
+        if (state.currentVideoId == videoId) postProgress(force = true)
     }
 
     @Synchronized
@@ -180,6 +206,30 @@ object DownloadNotificationManager {
         state.cancelled += 1
         advanceCurrent(state)
         maybeFinish(state)
+    }
+
+    /** Records a cancellation only when the session still tracks this song as active. */
+    @Synchronized
+    fun onCancelledIfTracked(videoId: String, title: String? = null) {
+        val state = session ?: return
+        val existing = state.active.remove(videoId) ?: return
+        state.cancelled += 1
+        advanceCurrent(state)
+        maybeFinish(state)
+    }
+
+    @Synchronized
+    fun currentCancelTarget(): DownloadCancelTarget? {
+        val state = session ?: return null
+        val current = state.currentVideoId?.let { state.active[it] }
+            ?: state.active.values.lastOrNull()
+            ?: return null
+        return DownloadCancelTarget(
+            videoId = current.videoId,
+            title = current.title,
+            folderId = current.folderId,
+            folderName = current.folderName,
+        )
     }
 
     @Synchronized
@@ -238,6 +288,11 @@ object DownloadNotificationManager {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(openAppIntent(ctx))
 
+        builder.addAction(
+            android.R.drawable.ic_menu_close_clear_cancel,
+            "Cancel",
+            cancelChoiceIntent(ctx),
+        )
         postIfAllowed(ctx, builder)
     }
 
@@ -270,6 +325,19 @@ object DownloadNotificationManager {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(openAppIntent(ctx))
         postIfAllowed(ctx, builder)
+    }
+
+    private fun cancelChoiceIntent(ctx: Context): PendingIntent {
+        val intent = Intent(ctx, com.varun.obsidian.MainActivity::class.java).apply {
+            action = ACTION_CANCEL_DOWNLOADS
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            ctx,
+            4103,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
     }
 
     private fun openAppIntent(ctx: Context): PendingIntent {

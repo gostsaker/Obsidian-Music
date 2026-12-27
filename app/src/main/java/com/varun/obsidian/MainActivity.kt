@@ -145,6 +145,7 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var musicService: com.varun.obsidian.core.music.MusicService
     @Inject lateinit var userPreferencesManager: com.varun.obsidian.core.data.local.UserPreferencesManager
     @Inject lateinit var jadooDspManager: com.varun.obsidian.core.audio.dsp.JadooDspManager
+    @Inject lateinit var downloadRepository: com.varun.obsidian.core.data.repository.DownloadRepository
 
     private val appViewModel: AppViewModel by lazy {
         androidx.lifecycle.ViewModelProvider(this)[AppViewModel::class.java]
@@ -196,6 +197,10 @@ class MainActivity : ComponentActivity() {
                     ObsidianApp(playbackController, appViewModel, userAccountManager, userPreferencesManager, updateManager, jadooDspManager)
                 }
             }
+        }
+
+        if (savedInstanceState == null) {
+            scheduleDownloadCancelAction(intent)
         }
 
         // ── Deferred non-critical startup work ──
@@ -272,6 +277,87 @@ class MainActivity : ComponentActivity() {
             if (!playbackController.playbackState.value.nowPlaying.title.isNullOrBlank()) {
                 appViewModel.setPlayerMaximized(true)
             }
+        }
+        scheduleDownloadCancelAction(intent)
+    }
+
+    private fun scheduleDownloadCancelAction(intent: Intent?) {
+        val cancelIntent = intent ?: return
+        if (cancelIntent.action != com.varun.obsidian.core.notifications.DownloadNotificationManager.ACTION_CANCEL_DOWNLOADS) {
+            return
+        }
+        cancelIntent.action = null
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            if (!isFinishing && !isDestroyed) showDownloadCancelChooser()
+        }
+    }
+
+    private fun showDownloadCancelChooser() {
+        val target = com.varun.obsidian.core.notifications.DownloadNotificationManager.currentCancelTarget()
+        val labels = ArrayList<String>()
+        val actions = ArrayList<() -> Unit>()
+        if (target != null) {
+            labels += "Current song: ${target.title.ifBlank { "song" }}"
+            actions += {
+                runDownloadCancelAction {
+                    if (downloadRepository.cancelTrackDownload(
+                            folderId = target.folderId,
+                            videoId = target.videoId,
+                            title = target.title,
+                        )
+                    ) 1 else 0
+                }
+            }
+            if (target.folderId > 0L) {
+                val folderName = target.folderName.ifBlank { "this playlist" }
+                labels += "This playlist: $folderName"
+                actions += {
+                    AlertDialog.Builder(this)
+                        .setTitle("Cancel playlist download")
+                        .setMessage("Stop downloading songs for '$folderName'? Songs already downloaded will be kept.")
+                        .setNegativeButton("Keep downloading", null)
+                        .setPositiveButton("Cancel download") { _, _ ->
+                            runDownloadCancelAction {
+                                downloadRepository.cancelFolderDownloads(target.folderId)
+                            }
+                        }
+                        .show()
+                }
+            }
+        }
+        labels += "All active downloads"
+        actions += {
+            AlertDialog.Builder(this)
+                .setTitle("Cancel all downloads")
+                .setMessage("Stop all active downloads? Songs already downloaded will be kept.")
+                .setNegativeButton("Keep downloading", null)
+                .setPositiveButton("Cancel all") { _, _ ->
+                    runDownloadCancelAction { downloadRepository.cancelAllDownloads() }
+                }
+                .show()
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Cancel downloads")
+            .setItems(labels.toTypedArray()) { _, which -> actions.getOrNull(which)?.invoke() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun runDownloadCancelAction(action: suspend () -> Int) {
+        lifecycleScope.launch {
+            val cancelled = try {
+                withContext(Dispatchers.IO) { action() }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                com.varun.obsidian.core.utils.ObsidianLog.w(
+                    "MainActivity",
+                    "Download cancellation failed: ${com.varun.obsidian.core.utils.ObsidianLog.describe(e)}",
+                )
+                0
+            }
+            val message = if (cancelled > 0) "Cancelled" else "Nothing to cancel"
+            android.widget.Toast.makeText(this@MainActivity, message, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 }

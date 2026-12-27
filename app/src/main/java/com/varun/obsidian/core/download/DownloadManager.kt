@@ -36,6 +36,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -94,6 +95,11 @@ class DownloadManager @Inject constructor(
     private val downloadSemaphore = kotlinx.coroutines.sync.Semaphore(3)
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeCalls = ConcurrentHashMap<String, okhttp3.Call>()
+    // Folders waiting for each video. Used by folder-scoped cancellation so it also catches jobs
+    // handed to the manager but not yet inserted into Room, and keeps shared transfers alive for
+    // another folder that still needs the same song.
+    private val activeWaitFolders = HashMap<String, MutableSet<Long>>()
+    private val activeLock = Any()
     private val safDirMutex = Mutex()
     private val safDirCache = ConcurrentHashMap<String, DocumentFile>()
     @Volatile
@@ -119,23 +125,76 @@ class DownloadManager @Inject constructor(
         }
     }
 
+    private fun addFolderWaiterLocked(videoId: String, folderId: Long) {
+        if (videoId.isBlank() || folderId <= 0L) return
+        activeWaitFolders.getOrPut(videoId) { LinkedHashSet() }.add(folderId)
+    }
+
+    fun registerFolderWaiter(videoId: String, folderId: Long) {
+        if (videoId.isBlank() || folderId <= 0L) return
+        synchronized(activeLock) { addFolderWaiterLocked(videoId, folderId) }
+    }
+
+    /** Removes one folder from the wait list without stopping the shared transfer. */
+    fun detachFolderWaiter(videoId: String, folderId: Long) {
+        synchronized(activeLock) {
+            val folders = activeWaitFolders[videoId] ?: return
+            folders.remove(folderId)
+            if (folders.isEmpty()) activeWaitFolders.remove(videoId)
+        }
+    }
+
+    /** Folders currently waiting for [videoId] to finish. */
+    fun folderWaiterIds(videoId: String): Set<Long> =
+        synchronized(activeLock) { activeWaitFolders[videoId]?.toSet().orEmpty() }
+
+    fun isFolderWaiting(videoId: String, folderId: Long): Boolean =
+        folderId > 0L && folderId in folderWaiterIds(videoId)
+
+    /** Videos currently running or queued on behalf of [folderId]. */
+    fun activeVideoIdsForFolder(folderId: Long): Set<String> {
+        if (folderId <= 0L) return emptySet()
+        synchronized(activeLock) {
+            return activeWaitFolders.entries
+                .filter { folderId in it.value }
+                .mapTo(LinkedHashSet()) { it.key }
+        }
+    }
+
+    fun activeVideoIds(): Set<String> = synchronized(activeLock) {
+        val ids = LinkedHashSet<String>()
+        activeJobs.forEach { (videoId, job) -> if (job.isActive) ids.add(videoId) }
+        ids.addAll(activeWaitFolders.keys)
+        ids
+    }
+
+    fun isVideoActive(videoId: String): Boolean = synchronized(activeLock) {
+        activeJobs[videoId]?.isActive == true || activeWaitFolders.containsKey(videoId)
+    }
+
     fun cancelDownload(videoId: String) {
         downloadScope.launch {
-            cancelDownloadAndAwait(videoId, deleteDbRow = true)
+            cancelDownloadAndAwait(videoId, deleteDbRow = false)
+            runCatching { downloadRepository.ensureCancelledAfterCancel(videoId) }
         }
     }
 
     /**
      * Cancels any active transfer for [videoId] and awaits job teardown so open
      * file/SAF streams are closed before callers unlink files on storage.
+     * Queued (semaphore-waiting) and running jobs are both cancelled.
      */
-    suspend fun cancelDownloadAndAwait(videoId: String, deleteDbRow: Boolean = true) {
-        activeCalls.remove(videoId)?.cancel()
+    suspend fun cancelDownloadAndAwait(videoId: String, deleteDbRow: Boolean = false) {
+        // Flag the coroutine first so an IOException from cancelling the OkHttp call is still
+        // recognized as user cancellation instead of being recorded as a failure.
         val activeJob = activeJobs[videoId]
+        activeJob?.cancel()
+        activeCalls.remove(videoId)?.cancel()
         if (activeJob != null) {
             runCatching { withTimeoutOrNull(2_000L) { activeJob.cancelAndJoin() } }
         }
-        if (deleteDbRow && activeJob != null && activeJob.isCompleted) {
+        if (deleteDbRow) {
+            // Cancelled rows stay visible as CANCELLED; this only clears legacy FAILED remnants.
             downloadRepository.discardCancelledDownload(videoId)
         }
     }
@@ -543,6 +602,7 @@ class DownloadManager @Inject constructor(
                     return@withContext mediaUri.toString()
                 } catch (e: Exception) {
                     runCatching { context.contentResolver.delete(mediaUri, null, null) }
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                     ObsidianLog.w("DownloadManager", "MediaStore publish failed; falling back to app storage: ${e.message}")
                 }
             }
@@ -606,6 +666,7 @@ class DownloadManager @Inject constructor(
         val job = downloadScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val publication = Publication()
             var acquired = false
+            var wasCancelled = false
             var registered = false
             var stagedRawFile: File? = null
             var stagedTaggedFile: File? = null
@@ -1035,12 +1096,24 @@ class DownloadManager @Inject constructor(
                     transferCommitted = true
                 }
                 ObsidianLog.i("DownloadManager", "Download completed for $videoId")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                wasCancelled = true
+                ObsidianLog.i("DownloadManager", "Download cancelled for $videoId")
+                throw e
             } catch (e: WifiOnlyAbortedException) {
                 wifiOnlyAborted = true
                 failureReason = "Wi-Fi only downloads is enabled; connect to Wi-Fi to continue"
                 ObsidianLog.w("DownloadManager", "Download blocked for $videoId: Wi-Fi only downloads enabled on metered network")
             } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (e is kotlinx.coroutines.CancellationException) {
+                    wasCancelled = true
+                    throw e
+                }
+                if (!isActive) {
+                    // Cancellation raced with an IOException from closing the HTTP call.
+                    wasCancelled = true
+                    throw kotlinx.coroutines.CancellationException("Download cancelled", e)
+                }
                 failureReason = describeDownloadFailure(e)
                 ObsidianLog.w("DownloadManager", "Download failed for $videoId: $failureReason (${ObsidianLog.describe(e)})")
             } finally {
@@ -1058,7 +1131,18 @@ class DownloadManager @Inject constructor(
                                 }
                             }
                         }
-                        if (registered) {
+                        if (wasCancelled) {
+                            // Persist "Cancelled" (never "Failed") and keep partial files deleted.
+                            runCatching {
+                                downloadRepository.recordCancelledDownload(
+                                    videoId = videoId,
+                                    title = title,
+                                    artist = artist,
+                                    thumbnailUrl = thumbnailUrl,
+                                    folderId = folderId,
+                                )
+                            }
+                        } else if (registered) {
                             val terminalState = resolveFailureDownloadStatus(wifiOnlyAborted)
                             runCatching {
                                 if (terminalState == DownloadState.PENDING) {
@@ -1077,37 +1161,78 @@ class DownloadManager @Inject constructor(
                 }
             }
         }
-        val owner = activeJobs.putIfAbsent(videoId, job) ?: job
-        if (owner !== job) job.cancel()
-        owner.invokeOnCompletion {
-            activeJobs.remove(videoId, owner)
+        var existingOwner: Job? = null
+        synchronized(activeLock) {
+            val active = activeJobs[videoId]?.takeIf { it.isActive }
+            if (active != null) {
+                addFolderWaiterLocked(videoId, folderId)
+                existingOwner = active
+            } else {
+                activeJobs[videoId] = job
+                // A previous job may have completed without its waiters being cleared yet; this new
+                // transfer starts with only the folders that requested it.
+                activeWaitFolders.remove(videoId)
+                addFolderWaiterLocked(videoId, folderId)
+            }
+        }
+        val owner = existingOwner
+        if (owner != null) {
+            // Another folder already started this exact video: share its transfer and only wait for
+            // its completion so this folder's sync state is reconciled too. The join is persisted
+            // asynchronously so this request stays non-blocking and cancellation-safe.
+            job.cancel()
+            downloadScope.launch {
+                runCatching {
+                    downloadRepository.onFolderJoinedSharedDownload(
+                        folderId = folderId,
+                        videoId = videoId,
+                        title = title,
+                        artist = artist,
+                    )
+                }.onFailure {
+                    ObsidianLog.w("DownloadManager", "Unable to register shared download folder", it)
+                }
+                runCatching { owner.join() }
+                runCatching { onComplete() }.onFailure {
+                    ObsidianLog.w("DownloadManager", "Unable to reconcile download folder", it)
+                }
+            }
+            return
+        }
+        job.invokeOnCompletion {
+            synchronized(activeLock) {
+                if (activeJobs[videoId] === job) {
+                    activeJobs.remove(videoId)
+                    activeWaitFolders.remove(videoId)
+                }
+            }
             downloadScope.launch {
                 runCatching { onComplete() }.onFailure {
                     ObsidianLog.w("DownloadManager", "Unable to reconcile download folder", it)
                 }
             }
         }
-        owner.start()
-    }
-
-    internal fun describeDownloadFailure(e: Throwable): String {
-        val raw = e.message.orEmpty().trim()
-        return when {
-            e is InsufficientStorageException -> "Not enough free storage (keep at least 128 MB free)"
-            raw.contains("Stream URL was rejected", ignoreCase = true) ||
-                raw.contains("Unsuccessful response: 403", ignoreCase = true) -> "Stream was rejected (HTTP 403). Try again later"
-            raw.contains("Unsuccessful response: 404", ignoreCase = true) -> "Audio stream not found (HTTP 404)"
-            raw.contains("No downloadable audio stream", ignoreCase = true) -> "No downloadable audio stream was found"
-            raw.contains("Unexpected non-audio", ignoreCase = true) -> "Server returned an invalid audio stream"
-            raw.contains("Incomplete", ignoreCase = true) || raw.contains("Missing or invalid audio", ignoreCase = true) ->
-                "Downloaded audio was incomplete or invalid"
-            raw.contains("timeout", ignoreCase = true) || raw.contains("timed out", ignoreCase = true) -> "Network timed out"
-            raw.isNotBlank() -> raw.take(180)
-            else -> e.javaClass.simpleName.ifBlank { "Unknown download error" }
-        }
+        job.start()
     }
 
     internal companion object {
+        internal fun describeDownloadFailure(e: Throwable): String {
+            val raw = e.message.orEmpty().trim()
+            return when {
+                e is InsufficientStorageException -> "Not enough free storage (keep at least 128 MB free)"
+                raw.contains("Stream URL was rejected", ignoreCase = true) ||
+                    raw.contains("Unsuccessful response: 403", ignoreCase = true) -> "Stream was rejected (HTTP 403). Try again later"
+                raw.contains("Unsuccessful response: 404", ignoreCase = true) -> "Audio stream not found (HTTP 404)"
+                raw.contains("No downloadable audio stream", ignoreCase = true) -> "No downloadable audio stream was found"
+                raw.contains("Unexpected non-audio", ignoreCase = true) -> "Server returned an invalid audio stream"
+                raw.contains("Incomplete", ignoreCase = true) || raw.contains("Missing or invalid audio", ignoreCase = true) ->
+                    "Downloaded audio was incomplete or invalid"
+                raw.contains("timeout", ignoreCase = true) || raw.contains("timed out", ignoreCase = true) -> "Network timed out"
+                raw.isNotBlank() -> raw.take(180)
+                else -> e.javaClass.simpleName.ifBlank { "Unknown download error" }
+            }
+        }
+
         internal fun isDownloadHttpUrl(value: String): Boolean =
             (value.startsWith("https://", true) || value.startsWith("http://", true)) && value.toHttpUrlOrNull() != null
 

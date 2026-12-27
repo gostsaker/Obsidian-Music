@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.*
@@ -139,13 +140,14 @@ fun PlaylistScreen(
 ) {
     val playlist by viewModel.playlist.collectAsStateWithLifecycle()
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
-    val downloads by actionViewModel.downloads.collectAsStateWithLifecycle()
+    val downloads by viewModel.downloads.collectAsStateWithLifecycle(initialValue = emptyList())
     val recommendations by viewModel.recommendations.collectAsStateWithLifecycle()
     val isRecommendationsLoading by viewModel.isRecommendationsLoading.collectAsStateWithLifecycle()
     val addedRecommendationIds by viewModel.addedRecommendationIds.collectAsStateWithLifecycle()
     var selectedTracks by remember { mutableStateOf(setOf<Long>()) }
     var trackToDelete by remember { mutableStateOf<com.varun.obsidian.core.data.local.PlaylistTrackEntity?>(null) }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
+    var showCancelPlaylistConfirm by remember { mutableStateOf(false) }
 
     com.varun.obsidian.core.utils.RobustImmersiveMode(enabled = true)
 
@@ -214,6 +216,19 @@ fun PlaylistScreen(
             it.title.contains(searchQuery, ignoreCase = true) ||
                 it.artist.contains(searchQuery, ignoreCase = true)
         }
+    }
+
+    val activeDownloadVideoIds = remember(downloads) {
+        downloads.asSequence()
+            .filter { it.status == "PENDING" || it.status == "DOWNLOADING" }
+            .mapTo(HashSet()) { it.videoId }
+    }
+    val hasActiveFolderDownload = remember(playlist?.isDownloadFolder, playlist?.syncState, activeDownloadVideoIds) {
+        playlist?.isDownloadFolder == true &&
+            (playlist?.syncState == "SYNCING" || activeDownloadVideoIds.isNotEmpty())
+    }
+    val selectedActiveTracks = remember(selectedTracks, tracks, activeDownloadVideoIds) {
+        tracks.filter { it.id in selectedTracks && it.videoId in activeDownloadVideoIds }
     }
 
     val view = androidx.compose.ui.platform.LocalView.current
@@ -653,6 +668,31 @@ fun PlaylistScreen(
         }
         } // Close item block
 
+        if (hasActiveFolderDownload) {
+            item(key = "cancel_playlist_download") {
+                Box(
+                    modifier = Modifier
+                        .elasticListOverscrollItem(listOverscroll, "cancel_playlist_download")
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showCancelPlaylistConfirm = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f))
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Cancel playlist download", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
         val syncMessage = playlist?.syncState.orEmpty()
         if (syncMessage.startsWith("Spotify ") || (syncMessage == "ERROR" && !playlist?.spotifyPlaylistId.isNullOrBlank())) {
             item(key = "playlist_sync_result") {
@@ -826,6 +866,18 @@ fun PlaylistScreen(
                         onDelete = { trackToDelete = track },
                         onRetryDownload = if (showDownloadIndicators) {
                             { viewModel.retryDownload(track) }
+                        } else null,
+                        onCancelDownload = if (
+                            showDownloadIndicators &&
+                            (download?.status == "PENDING" || download?.status == "DOWNLOADING")
+                        ) {
+                            {
+                                viewModel.cancelTrackDownload(track) { cancelled ->
+                                    if (cancelled) {
+                                        Toast.makeText(context, "Cancelled", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
                         } else null
                     ) {
                         viewModel.playTrack(searchResult, sortedTracks, selectedId = track.id)
@@ -1060,27 +1112,61 @@ fun PlaylistScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = {
-                        if (selectedTracks.size == tracks.size) {
-                            selectedTracks = emptySet()
-                        } else {
-                            selectedTracks = tracks.map { it.id }.toSet()
-                        }
-                    }) {
+                    TextButton(
+                        onClick = {
+                            if (selectedTracks.size == tracks.size) {
+                                selectedTracks = emptySet()
+                            } else {
+                                selectedTracks = tracks.map { it.id }.toSet()
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
                         Text(
                             text = if (selectedTracks.size == tracks.size) "Deselect All" else "Select All",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = 13.sp),
                             color = ObsidianChrome.detailInk
                         )
                     }
 
+                    if (selectedActiveTracks.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .height(38.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFB45309))
+                                .clickable {
+                                    val targets = selectedActiveTracks
+                                    val targetIds = targets.mapTo(HashSet()) { it.id }
+                                    viewModel.cancelSelectedDownloads(targets) { count ->
+                                        if (count > 0) {
+                                            selectedTracks = selectedTracks - targetIds
+                                            Toast.makeText(context, "Cancelled", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    "Cancel selected",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = 12.5.sp),
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
-                            .height(40.dp)
+                            .height(38.dp)
                             .clip(CircleShape)
                             .background(Color(0xFFEF5350))
                             .clickable {
@@ -1088,16 +1174,16 @@ fun PlaylistScreen(
                                     showBulkDeleteConfirm = true
                                 }
                             }
-                            .padding(horizontal = 16.dp),
+                            .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Delete, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(Icons.Rounded.Delete, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 "Delete (${selectedTracks.size})",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = ObsidianChrome.detailInk
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = 12.5.sp),
+                                color = Color.White
                             )
                         } // end Row
                     } // end Box (delete button)
@@ -1181,6 +1267,27 @@ fun PlaylistScreen(
             }
         }
     }
+
+    com.varun.obsidian.core.components.ObsidianDialog(
+        visible = showCancelPlaylistConfirm,
+        useLightThemePalette = true,
+        useDialogWindow = true,
+        hazeState = null,
+        onDismissRequest = { showCancelPlaylistConfirm = false },
+        title = "Cancel playlist download",
+        message = "Stop downloading songs for '${playlist?.name.orEmpty()}'? Songs already downloaded will be kept.",
+        confirmText = "Cancel download",
+        dismissText = "Keep downloading",
+        isDestructive = true,
+        onConfirm = {
+            showCancelPlaylistConfirm = false
+            viewModel.cancelFolderDownload { count ->
+                if (count > 0) selectedTracks = emptySet()
+                val message = if (count > 0) "Cancelled" else "Nothing to cancel"
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            }
+        }
+    )
 
     val currentCustomCover = playlist?.customCoverUri
     val hasCustomCoverActive = (editCoverUri != null || (!currentCustomCover.isNullOrBlank() && !shouldResetCover))
@@ -1406,6 +1513,7 @@ fun PlaylistTrackItem(
     onSelect: (Boolean) -> Unit = {},
     onDelete: () -> Unit = {},
     onRetryDownload: (() -> Unit)? = null,
+    onCancelDownload: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     var showMenu by remember { mutableStateOf(false) }
@@ -1493,27 +1601,48 @@ fun PlaylistTrackItem(
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (showDownloadStatus) {
-                        if (downloadEntity?.status == "DOWNLOADING") {
+                        val status = downloadEntity?.status
+                        if (status == "DOWNLOADING") {
                             androidx.compose.material3.CircularProgressIndicator(
-                                progress = { downloadEntity.progress.coerceIn(0.02f, 1f) },
-                                modifier = Modifier.size(24.dp).padding(end = 8.dp),
+                                progress = { (downloadEntity?.progress ?: 0.02f).coerceIn(0.02f, 1f) },
+                                modifier = Modifier.size(24.dp).padding(end = 6.dp),
                                 color = MaterialTheme.colorScheme.primary,
                                 strokeWidth = 2.dp
                             )
-                        } else if (downloadEntity?.status == "PENDING") {
+                        } else if (status == "PENDING") {
                             androidx.compose.material3.CircularProgressIndicator(
-                                modifier = Modifier.size(24.dp).padding(end = 8.dp),
+                                modifier = Modifier.size(24.dp).padding(end = 6.dp),
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
                                 strokeWidth = 2.dp
                             )
-                        } else if (downloadEntity?.status == "COMPLETED") {
+                        } else if (status == "COMPLETED") {
                             Icon(
                                 imageVector = Icons.Rounded.DownloadDone,
                                 contentDescription = "Downloaded",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(24.dp).padding(end = 8.dp)
+                                modifier = Modifier.size(24.dp).padding(end = 6.dp)
                             )
-                        } else if ((downloadEntity == null || downloadEntity.status == "FAILED") && onRetryDownload != null) {
+                        } else if (status == "CANCELLED") {
+                            Text(
+                                text = "Cancelled",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ObsidianChrome.detailInk.copy(alpha = 0.6f)
+                            )
+                            if (onRetryDownload != null) {
+                                IconButton(
+                                    onClick = onRetryDownload,
+                                    modifier = Modifier.size(28.dp).padding(start = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Retry download",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        } else if ((downloadEntity == null || status == "FAILED") && onRetryDownload != null) {
                             IconButton(
                                 onClick = onRetryDownload,
                                 modifier = Modifier.size(28.dp).padding(end = 4.dp)
@@ -1523,6 +1652,19 @@ fun PlaylistTrackItem(
                                     contentDescription = "Retry download",
                                     tint = Color(0xFFEF5350),
                                     modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        if ((status == "PENDING" || status == "DOWNLOADING") && onCancelDownload != null) {
+                            IconButton(
+                                onClick = onCancelDownload,
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Cancel download",
+                                    tint = Color(0xFFEF5350),
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }

@@ -11,6 +11,7 @@ import androidx.room.RoomDatabase
         TrackEntity::class,
         PlaylistTrackCrossRef::class,
         DownloadEntity::class,
+        DownloadFolderOverrideEntity::class,
         SearchHistoryEntity::class,
         // Merged from the former features/home/data/local AppDatabase ("home_database", v2).
         // The one-database-per-feature split caused a second Room instance, a second
@@ -19,7 +20,7 @@ import androidx.room.RoomDatabase
         com.varun.obsidian.features.home.data.local.model.HomeShelfEntity::class,
         com.varun.obsidian.features.home.data.local.model.HomeTrackEntity::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

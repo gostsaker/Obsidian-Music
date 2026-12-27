@@ -1,6 +1,7 @@
 package com.varun.obsidian.core.notifications
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,5 +39,41 @@ class DownloadNotificationFormattingTest {
         val details = formatDownloadFailureDetails(failed, maxLines = 3)
         assertTrue(details.contains("Song 1 — Failed"))
         assertTrue(details.contains("…and 12 more"))
+    }
+
+    @Test
+    fun cancellingNotificationTargetRemovesOnlyTrackedSongAndAdvances() {
+        DownloadNotificationManager.clear()
+        try {
+            DownloadNotificationManager.prepareBatch(
+                folderId = 7L,
+                folderName = "Road Trip",
+                tracks = listOf(
+                    Triple("v1", "First Song", "Artist A"),
+                    Triple("v2", "Second Song", "Artist B"),
+                ),
+            )
+            val first = DownloadNotificationManager.currentCancelTarget()
+            assertEquals("v1", first?.videoId)
+            assertEquals("First Song", first?.title)
+            assertEquals(7L, first?.folderId)
+            assertEquals("Road Trip", first?.folderName)
+
+            DownloadNotificationManager.onFolderChanged("v1", 9L, "Shared Mix")
+            assertEquals(9L, DownloadNotificationManager.currentCancelTarget()?.folderId)
+
+            DownloadNotificationManager.onCancelledIfTracked("v1", "First Song")
+            val second = DownloadNotificationManager.currentCancelTarget()
+            assertEquals("v2", second?.videoId)
+            assertEquals("Second Song", second?.title)
+
+            DownloadNotificationManager.onCancelledIfTracked("v2", "Second Song")
+            assertNull(DownloadNotificationManager.currentCancelTarget())
+            // Repeated or untracked cancellations must not resurrect the finished session.
+            DownloadNotificationManager.onCancelledIfTracked("v2", "Second Song")
+            assertNull(DownloadNotificationManager.currentCancelTarget())
+        } finally {
+            DownloadNotificationManager.clear()
+        }
     }
 }

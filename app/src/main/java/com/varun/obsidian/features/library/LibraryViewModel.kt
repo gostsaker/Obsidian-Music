@@ -240,8 +240,47 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    fun cancelDownload(videoId: String) {
-        downloadManager.cancelDownload(videoId)
+    fun cancelDownload(videoId: String, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val cancelled = try {
+                downloadRepository.cancelTrackDownload(folderId = 0L, videoId = videoId)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                ObsidianLog.w("LibraryViewModel", "Unable to cancel download $videoId: ${ObsidianLog.describe(e)}")
+                false
+            }
+            onResult(cancelled)
+        }
+    }
+
+    fun cancelFolderDownload(folderId: Long, onResult: (Int) -> Unit = {}) {
+        if (folderId <= 0L) {
+            onResult(0)
+            return
+        }
+        viewModelScope.launch {
+            val cancelled = try {
+                downloadRepository.cancelFolderDownloads(folderId)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                ObsidianLog.w("LibraryViewModel", "Unable to cancel folder download $folderId: ${ObsidianLog.describe(e)}")
+                0
+            }
+            onResult(cancelled)
+        }
+    }
+
+    fun cancelAllDownloads(onResult: (Int) -> Unit = {}) {
+        viewModelScope.launch {
+            val cancelled = try {
+                downloadRepository.cancelAllDownloads()
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                ObsidianLog.w("LibraryViewModel", "Unable to cancel all downloads: ${ObsidianLog.describe(e)}")
+                0
+            }
+            onResult(cancelled)
+        }
     }
 
     fun refreshLocalFolders() {

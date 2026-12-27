@@ -44,6 +44,18 @@ class DownloadedSongResolutionLogicTest {
     }
 
     @Test
+    fun cancelledSongsAreReportedAsCancelledNotFailed() {
+        fun state(total: Int, complete: Int, running: Int, cancelled: Int) =
+            com.varun.obsidian.core.data.local.DownloadFolderCounts(total, complete, running, cancelled).state
+        assertEquals("CANCELLED", state(5, 0, 0, 5))
+        assertEquals("CANCELLED", state(5, 4, 0, 1))
+        assertEquals("SYNCING", state(5, 3, 1, 1))
+        assertEquals("ERROR", state(5, 2, 0, 1))
+        assertEquals("COMPLETED", state(5, 5, 0, 0))
+        assertEquals("IDLE", state(0, 0, 0, 0))
+    }
+
+    @Test
     fun invalidResponseBodiesCannotBePublishedAsAudio() {
         for (type in listOf("text/html", "application/json", "application/problem+json",
             "application/vnd.apple.mpegurl", "application/dash+xml", "image/png")) {

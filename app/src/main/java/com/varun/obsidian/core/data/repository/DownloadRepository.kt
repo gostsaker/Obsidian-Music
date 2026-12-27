@@ -9,6 +9,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.varun.obsidian.core.artwork.ArtworkKey
 import com.varun.obsidian.core.data.local.DownloadDao
 import com.varun.obsidian.core.data.local.DownloadEntity
+import com.varun.obsidian.core.data.local.DownloadFolderOverrideEntity
 import com.varun.obsidian.core.data.local.DownloadState
 import com.varun.obsidian.core.data.local.PlaylistDao
 import com.varun.obsidian.core.data.local.PlaylistEntity
@@ -22,6 +23,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -47,6 +50,7 @@ class DownloadRepository @Inject constructor(
     private val artworkByTitleArtist = ConcurrentHashMap<String, String>()
     private val artworkByLocalPath = ConcurrentHashMap<String, String>()
     private val folderSyncMutex = Mutex()
+    private val cancellationMutex = Mutex()
     @Volatile
     private var cacheHydrated = false
 
@@ -344,6 +348,7 @@ class DownloadRepository @Inject constructor(
         File(context.filesDir, "Obsidian Music/$cleanPlaylistName").takeIf { it.isDirectory }?.delete()
         File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
             "Obsidian Music/$cleanPlaylistName").takeIf { it.isDirectory }?.delete()
+        runCatching { downloadDao.clearFolderOverrides(folderId) }
     }
 
     /**
@@ -443,6 +448,11 @@ class DownloadRepository @Inject constructor(
         return downloadDao.getAllDownloads()
     }
 
+    /** Folder-scoped download state that honours per-folder cancellations for shared tracks. */
+    fun getDownloadsForFolder(folderId: Long): Flow<List<DownloadEntity>> {
+        return downloadDao.getDownloadsForFolder(folderId)
+    }
+
     fun getDownload(videoId: String): Flow<DownloadEntity?> {
         return downloadDao.getDownload(videoId)
     }
@@ -465,15 +475,61 @@ class DownloadRepository @Inject constructor(
     }
 
     suspend fun insertDownload(folderId: Long, download: DownloadEntity) {
+        val cancelledInFolder = folderId > 0L && runCatching {
+            downloadDao.isTrackCancelledInFolder(folderId, download.videoId)
+        }.getOrDefault(false)
         downloadDao.insertDownload(download)
         indexEntity(download)
-        downloadDao.beginTransfer(folderId)
-        DownloadNotificationManager.onDownloadStarted(
-            videoId = download.videoId,
-            title = download.title,
-            artist = download.artist,
-            folderId = folderId,
-        )
+        // If the folder was cancelled while the job was starting, keep its override intact. The
+        // shared transfer can still finish for another folder without un-cancelling this one.
+        if (!cancelledInFolder) {
+            downloadDao.beginTransfer(folderId)
+            val folderName = runCatching { playlistDao.getPlaylistByIdSync(folderId)?.name }.getOrNull().orEmpty()
+            DownloadNotificationManager.onDownloadStarted(
+                videoId = download.videoId,
+                title = download.title,
+                artist = download.artist,
+                folderId = folderId,
+                folderName = folderName,
+            )
+        }
+    }
+
+    /**
+     * Registers a folder that joined an already running shared transfer for [videoId].
+     * Runs under the cancellation mutex so a concurrent folder cancellation cannot be overwritten.
+     */
+    suspend fun onFolderJoinedSharedDownload(
+        folderId: Long,
+        videoId: String,
+        title: String,
+        artist: String,
+    ) {
+        if (folderId <= 0L || videoId.isBlank()) return
+        cancellationMutex.withLock {
+            val manager = downloadManagerProvider.get()
+            if (!manager.isFolderWaiting(videoId, folderId)) {
+                // The owner may have completed just before this join registered; a completed song
+                // is available to the folder, so do not leave a stale cancellation override.
+                val current = downloadDao.getDownloadSync(videoId)
+                if (current?.status == DownloadState.COMPLETED.name) {
+                    downloadDao.clearFolderOverride(folderId, videoId)
+                    reconcileFolderSyncState(folderId)
+                }
+                return@withLock
+            }
+            val folder = playlistDao.getPlaylistByIdSync(folderId)?.takeIf { it.isDownloadFolder }
+                ?: return@withLock
+            downloadDao.clearFolderOverride(folderId, videoId)
+            downloadDao.beginTransfer(folderId)
+            DownloadNotificationManager.onDownloadStarted(
+                videoId = videoId,
+                title = title,
+                artist = artist,
+                folderId = folderId,
+                folderName = folder.name,
+            )
+        }
     }
 
     suspend fun updateProgress(videoId: String, progress: Float, status: String) {
@@ -568,7 +624,318 @@ class DownloadRepository @Inject constructor(
     }
 
     suspend fun discardCancelledDownload(videoId: String) {
+        // Cancelled rows remain visible as CANCELLED; this only removes legacy FAILED remnants.
         if (downloadDao.deleteFailedDownload(videoId) == 1) unindexEntity(videoId)
+    }
+
+    /** Marks an existing active row as cancelled and reports the transition once. */
+    suspend fun markCancelled(videoId: String, title: String? = null): Boolean {
+        val previous = downloadsById[videoId] ?: downloadDao.getDownloadSync(videoId)
+        if (previous?.status == DownloadState.COMPLETED.name) return false
+        val updated = downloadDao.markCancelled(videoId)
+        if (updated <= 0) return false
+        val cached = downloadsById[videoId]
+        if (cached != null) {
+            downloadsById[videoId] = cached.copy(
+                status = DownloadState.CANCELLED.name,
+                progress = 0f,
+            )
+        } else if (previous != null) {
+            indexEntity(previous.copy(status = DownloadState.CANCELLED.name, progress = 0f))
+        }
+        if (previous?.status in ACTIVE_DOWNLOAD_STATUSES) {
+            DownloadNotificationManager.onCancelledIfTracked(
+                videoId = videoId,
+                title = title?.takeIf { it.isNotBlank() } ?: previous?.title,
+            )
+        }
+        reconcileFoldersContainingVideo(videoId)
+        return true
+    }
+
+    /**
+     * Persists a cancelled outcome even when the job was cancelled before writing its row.
+     * Safe to call repeatedly: the first transition to CANCELLED is reported to notifications.
+     */
+    suspend fun recordCancelledDownload(
+        videoId: String,
+        title: String,
+        artist: String,
+        thumbnailUrl: String,
+        folderId: Long,
+    ): Boolean {
+        if (videoId.isBlank()) return false
+        val existing = downloadsById[videoId] ?: downloadDao.getDownloadSync(videoId)
+        if (existing?.status == DownloadState.COMPLETED.name) return false
+        val wasActive = existing == null || existing.status in ACTIVE_DOWNLOAD_STATUSES
+        if (existing == null) {
+            val entity = DownloadEntity(
+                videoId = videoId,
+                title = title,
+                artist = artist,
+                thumbnailUrl = thumbnailUrl,
+                status = DownloadState.CANCELLED.name,
+                progress = 0f,
+            )
+            downloadDao.insertDownload(entity)
+            indexEntity(entity)
+        } else if (existing.status != DownloadState.CANCELLED.name) {
+            downloadDao.markCancelled(videoId)
+            indexEntity(existing.copy(status = DownloadState.CANCELLED.name, progress = 0f))
+        }
+        if (folderId > 0L) {
+            downloadDao.upsertFolderOverride(
+                DownloadFolderOverrideEntity(
+                    folderId = folderId,
+                    videoId = videoId,
+                    status = DownloadState.CANCELLED.name,
+                )
+            )
+        }
+        if (wasActive) {
+            DownloadNotificationManager.onCancelledIfTracked(
+                videoId = videoId,
+                title = title.ifBlank { existing?.title.orEmpty() },
+            )
+        }
+        if (folderId > 0L) reconcileFolderSyncState(folderId)
+        reconcileFoldersContainingVideo(videoId)
+        return true
+    }
+
+    suspend fun ensureCancelledAfterCancel(videoId: String) {
+        cancellationMutex.withLock {
+            val existing = downloadDao.getDownloadSync(videoId) ?: return@withLock
+            if (existing.status == DownloadState.COMPLETED.name) return@withLock
+            if (existing.status != DownloadState.CANCELLED.name) {
+                markCancelled(videoId, existing.title)
+            }
+            val folderIds = downloadDao.downloadFolderIdsForVideo(videoId)
+            for (folderId in folderIds) {
+                downloadDao.upsertFolderOverride(
+                    DownloadFolderOverrideEntity(
+                        folderId = folderId,
+                        videoId = videoId,
+                        status = DownloadState.CANCELLED.name,
+                    )
+                )
+            }
+            folderIds.forEach { reconcileFolderSyncState(it) }
+        }
+    }
+
+    private suspend fun reconcileFoldersContainingVideo(videoId: String) {
+        runCatching {
+            downloadDao.downloadFolderIdsForVideo(videoId).forEach { reconcileFolderSyncState(it) }
+        }
+    }
+
+    /**
+     * Cancels a single track for one folder. Stops queued and active jobs, deletes partial files,
+     * keeps already-completed downloads, and never stops a shared transfer another folder still needs.
+     */
+    suspend fun cancelTrackDownload(
+        folderId: Long,
+        videoId: String,
+        title: String? = null,
+        artist: String? = null,
+        thumbnailUrl: String? = null,
+    ): Boolean = cancellationMutex.withLock {
+        cancelTrackDownloadLocked(folderId, videoId, title, artist, thumbnailUrl)
+    }
+
+    private suspend fun cancelTrackDownloadLocked(
+        folderId: Long,
+        videoId: String,
+        title: String?,
+        artist: String?,
+        thumbnailUrl: String?,
+    ): Boolean {
+        if (videoId.isBlank()) return false
+        val manager = downloadManagerProvider.get()
+        val track = if (folderId > 0L) {
+            playlistDao.getTracksForPlaylistSync(folderId).firstOrNull { it.videoId == videoId }
+        } else null
+        val current = downloadDao.getDownloadSync(videoId)
+        val cancelledInFolder = if (folderId > 0L) {
+            downloadDao.isTrackCancelledInFolder(folderId, videoId)
+        } else false
+        val folderIsWaiting = folderId > 0L && !cancelledInFolder &&
+            manager.isFolderWaiting(videoId, folderId)
+        val isGloballyActive = manager.isVideoActive(videoId) ||
+            current?.status in ACTIVE_DOWNLOAD_STATUSES
+        val otherWaitingFolders = manager.folderWaiterIds(videoId)
+            .filterTo(HashSet()) { it != folderId }
+        val decision = decideTrackCancel(
+            currentStatus = current?.status,
+            folderId = folderId,
+            folderIsWaiting = folderIsWaiting,
+            isGloballyActive = isGloballyActive,
+            otherWaitingFolderIds = otherWaitingFolders,
+        )
+        if (decision == TrackCancelDecision.NONE) return false
+        if (decision == TrackCancelDecision.DETACH_FROM_FOLDER) {
+            if (!manager.isVideoActive(videoId)) {
+                // Only a stale active row was left behind (for example after process death):
+                // no shared job needs protecting, so persist cancellation for the row as well.
+                recordCancelledDownload(
+                    videoId = videoId,
+                    title = title?.takeIf { it.isNotBlank() } ?: track?.title?.takeIf { it.isNotBlank() } ?: current?.title.orEmpty(),
+                    artist = artist?.takeIf { it.isNotBlank() } ?: track?.artist?.takeIf { it.isNotBlank() } ?: current?.artist.orEmpty(),
+                    thumbnailUrl = thumbnailUrl?.takeIf { it.isNotBlank() } ?: track?.thumbnailUrl?.takeIf { it.isNotBlank() } ?: current?.thumbnailUrl.orEmpty(),
+                    folderId = folderId,
+                )
+                return true
+            }
+            // Another folder still needs this song: only detach this folder from the shared job.
+            downloadDao.upsertFolderOverride(
+                DownloadFolderOverrideEntity(
+                    folderId = folderId,
+                    videoId = videoId,
+                    status = DownloadState.CANCELLED.name,
+                )
+            )
+            manager.detachFolderWaiter(videoId, folderId)
+            updateNotificationAfterFolderDetach(manager, folderId, videoId)
+            reconcileFolderSyncState(folderId)
+            return true
+        }
+
+        manager.cancelDownloadAndAwait(videoId, deleteDbRow = false)
+        val after = downloadDao.getDownloadSync(videoId)
+        if (after?.status == DownloadState.COMPLETED.name) {
+            // Publication committed before cancellation could stop the job: keep the downloaded song.
+            if (folderId > 0L) {
+                downloadDao.clearFolderOverride(folderId, videoId)
+                reconcileFolderSyncState(folderId)
+            }
+            return false
+        }
+        recordCancelledDownload(
+            videoId = videoId,
+            title = title?.takeIf { it.isNotBlank() } ?: track?.title?.takeIf { it.isNotBlank() } ?: after?.title.orEmpty(),
+            artist = artist?.takeIf { it.isNotBlank() } ?: track?.artist?.takeIf { it.isNotBlank() } ?: after?.artist.orEmpty(),
+            thumbnailUrl = thumbnailUrl?.takeIf { it.isNotBlank() } ?: track?.thumbnailUrl?.takeIf { it.isNotBlank() } ?: after?.thumbnailUrl.orEmpty(),
+            folderId = folderId,
+        )
+        return true
+    }
+
+    private suspend fun updateNotificationAfterFolderDetach(
+        manager: DownloadManager,
+        detachedFolderId: Long,
+        videoId: String,
+    ) {
+        val remainingFolderIds = manager.folderWaiterIds(videoId)
+            .filter { it != detachedFolderId }
+        val nextFolder = remainingFolderIds.firstNotNullOfOrNull { folderId ->
+            playlistDao.getPlaylistByIdSync(folderId)?.takeIf { it.isDownloadFolder }
+        } ?: return
+        DownloadNotificationManager.onFolderChanged(
+            videoId = videoId,
+            folderId = nextFolder.id,
+            folderName = nextFolder.name,
+        )
+    }
+
+    /**
+     * Cancels all active or queued downloads in [folderId], or only [videoIds] when provided.
+     * Returns how many distinct active tracks were cancelled.
+     */
+    suspend fun cancelTracksInFolder(folderId: Long, videoIds: Collection<String>? = null): Int {
+        if (folderId <= 0L) return 0
+        val cancelled = cancellationMutex.withLock {
+            val manager = downloadManagerProvider.get()
+            val tracksByVideo = playlistDao.getTracksForPlaylistSync(folderId).associateBy { it.videoId }
+            val targets = resolveFolderCancelTargets(
+                activeWaiterVideoIds = manager.activeVideoIdsForFolder(folderId),
+                activeGlobalVideoIdsInFolder = downloadDao.activeTrackIds(folderId).toSet(),
+                cancelledVideoIdsInFolder = downloadDao.cancelledVideoIdsForFolder(folderId).toSet(),
+                requestedVideoIds = videoIds,
+            )
+            if (targets.isEmpty()) {
+                0
+            } else {
+                val count = java.util.concurrent.atomic.AtomicInteger(0)
+                coroutineScope {
+                    targets.map { videoId ->
+                        async {
+                            val track = tracksByVideo[videoId]
+                            val didCancel = cancelTrackDownloadLocked(
+                                folderId = folderId,
+                                videoId = videoId,
+                                title = track?.title,
+                                artist = track?.artist,
+                                thumbnailUrl = track?.thumbnailUrl,
+                            )
+                            if (didCancel) count.incrementAndGet()
+                        }
+                    }.forEach { it.await() }
+                }
+                count.get()
+            }
+        }
+        reconcileFolderSyncState(folderId)
+        return cancelled
+    }
+
+    suspend fun cancelFolderDownloads(folderId: Long): Int =
+        cancelTracksInFolder(folderId, videoIds = null)
+
+    /** Stops every active or queued download across all folders while keeping completed files. */
+    suspend fun cancelAllDownloads(): Int = cancellationMutex.withLock {
+        val manager = downloadManagerProvider.get()
+        val activeIds = resolveCancelAllVideoIds(
+            managerActiveVideoIds = manager.activeVideoIds(),
+            dbActiveVideoIds = downloadDao.activeVideoIds().toSet(),
+        )
+        if (activeIds.isEmpty()) return@withLock 0
+
+        val folderIds = downloadDao.folderIds()
+        val tracksByVideo = HashMap<String, PlaylistTrackEntity>()
+        for (folderId in folderIds) {
+            playlistDao.getTracksForPlaylistSync(folderId).forEach { track ->
+                tracksByVideo.putIfAbsent(track.videoId, track)
+            }
+        }
+        var cancelled = 0
+        for (videoId in activeIds) {
+            val current = downloadDao.getDownloadSync(videoId)
+            if (current?.status == DownloadState.COMPLETED.name) continue
+            val containingFolders = downloadDao.downloadFolderIdsForVideo(videoId)
+            // Persist folder isolation before stopping the shared job: retrying in one folder later
+            // must not resurrect a cancellation that was requested for another folder.
+            for (folderId in containingFolders) {
+                downloadDao.upsertFolderOverride(
+                    DownloadFolderOverrideEntity(
+                        folderId = folderId,
+                        videoId = videoId,
+                        status = DownloadState.CANCELLED.name,
+                    )
+                )
+                manager.detachFolderWaiter(videoId, folderId)
+            }
+            manager.cancelDownloadAndAwait(videoId, deleteDbRow = false)
+            val after = downloadDao.getDownloadSync(videoId)
+            if (after?.status == DownloadState.COMPLETED.name) {
+                // Publication won the race: keep the downloaded song and remove synthetic overrides.
+                containingFolders.forEach { downloadDao.clearFolderOverride(it, videoId) }
+                continue
+            }
+            val track = tracksByVideo[videoId]
+            recordCancelledDownload(
+                videoId = videoId,
+                title = current?.title?.takeIf { it.isNotBlank() }
+                    ?: track?.title?.takeIf { it.isNotBlank() }
+                    ?: "song",
+                artist = current?.artist?.takeIf { it.isNotBlank() } ?: track?.artist.orEmpty(),
+                thumbnailUrl = current?.thumbnailUrl?.takeIf { it.isNotBlank() } ?: track?.thumbnailUrl.orEmpty(),
+                folderId = -1L,
+            )
+            cancelled += 1
+        }
+        folderIds.forEach { reconcileFolderSyncState(it) }
+        cancelled
     }
 
     fun isDownloadsAllowedNow(): Boolean = userPreferencesManager.downloadsAllowedNow
@@ -594,56 +961,61 @@ class DownloadRepository @Inject constructor(
             ObsidianLog.w("DownloadRepository", "Single download skipped: empty video id")
             return false
         }
-        val folder = playlistDao.getPlaylistByIdSync(folderId)?.takeIf { it.isDownloadFolder }
-        if (folder == null) {
-            ObsidianLog.w("DownloadRepository", "Single download skipped for $videoId: folder $folderId not found")
-            return false
-        }
-        folderSyncMutex.withLock {
-            if (playlistDao.isTrackInPlaylist(folderId, videoId)) return@withLock
-            val inserted = playlistDao.insertTracks(listOf(
-                PlaylistTrackEntity(
-                    playlistId = folderId,
-                    videoId = videoId,
-                    title = title,
-                    artist = artist,
-                    thumbnailUrl = thumbnailUrl,
-                )
-            ))
-            if (inserted.any { it != -1L } || playlistDao.isTrackInPlaylist(folderId, videoId)) {
-                playlistDao.updateTrackCount(folderId)
-                playlistDao.updateCoverArtUrl(
-                    folderId,
-                    playlistDao.getTopThumbnailsForPlaylist(folderId).joinToString(",")
-                )
+        return cancellationMutex.withLock {
+            val folder = playlistDao.getPlaylistByIdSync(folderId)?.takeIf { it.isDownloadFolder }
+            if (folder == null) {
+                ObsidianLog.w("DownloadRepository", "Single download skipped for $videoId: folder $folderId not found")
+                return@withLock false
             }
-        }
-        if (!playlistDao.isTrackInPlaylist(folderId, videoId)) {
-            ObsidianLog.w("DownloadRepository", "Single download skipped for $videoId: folder membership was not created")
-            return false
-        }
-        ObsidianLog.i("DownloadRepository", "Single download enqueued for $videoId in folder ${folder.id}")
-        downloadManagerProvider.get().startDownload(
-            videoId = videoId,
-            title = title,
-            artist = artist,
-            thumbnailUrl = thumbnailUrl,
-            playlistName = folder.name,
-            metadata = metadata,
-            folderId = folderId,
-            onComplete = {
-                reconcileFolderSyncState(folderId)
-                onComplete()
+            folderSyncMutex.withLock {
+                if (playlistDao.isTrackInPlaylist(folderId, videoId)) return@withLock
+                val inserted = playlistDao.insertTracks(listOf(
+                    PlaylistTrackEntity(
+                        playlistId = folderId,
+                        videoId = videoId,
+                        title = title,
+                        artist = artist,
+                        thumbnailUrl = thumbnailUrl,
+                    )
+                ))
+                if (inserted.any { it != -1L } || playlistDao.isTrackInPlaylist(folderId, videoId)) {
+                    playlistDao.updateTrackCount(folderId)
+                    playlistDao.updateCoverArtUrl(
+                        folderId,
+                        playlistDao.getTopThumbnailsForPlaylist(folderId).joinToString(",")
+                    )
+                }
             }
-        )
-        return true
+            if (!playlistDao.isTrackInPlaylist(folderId, videoId)) {
+                ObsidianLog.w("DownloadRepository", "Single download skipped for $videoId: folder membership was not created")
+                return@withLock false
+            }
+            // Starting/retrying clears only this folder's previous cancellation. Both operations
+            // are serialized with cancellation so a queued start cannot cancel itself later.
+            downloadDao.clearFolderOverride(folderId, videoId)
+            ObsidianLog.i("DownloadRepository", "Single download enqueued for $videoId in folder ${folder.id}")
+            downloadManagerProvider.get().startDownload(
+                videoId = videoId,
+                title = title,
+                artist = artist,
+                thumbnailUrl = thumbnailUrl,
+                playlistName = folder.name,
+                metadata = metadata,
+                folderId = folderId,
+                onComplete = {
+                    reconcileFolderSyncState(folderId)
+                    onComplete()
+                }
+            )
+            true
+        }
     }
 
     suspend fun enqueueBatchFolderDownload(
         playlistName: String,
         tracks: List<PlaylistTrackEntity>,
         onMessage: ((String) -> Unit)? = null
-    ) {
+    ) = cancellationMutex.withLock {
         val assets = tracks.distinctBy { it.videoId }
         val missing = withContext(Dispatchers.IO) {
             val verified = assets.map { it.videoId }.chunked(500)
@@ -657,13 +1029,15 @@ class DownloadRepository @Inject constructor(
             isDownloadsAllowedNow() || missing.all { AudioStreamRepository.isLocalMediaId(it.videoId) }
         )
         onMessage?.invoke(decision.message)
-        if (assets.isEmpty() || (!decision.shouldEnqueue && missing.isNotEmpty())) return
+        if (assets.isEmpty() || (!decision.shouldEnqueue && missing.isNotEmpty())) return@withLock
 
         val folderId = getOrCreateDownloadFolder(playlistName)
-        if (folderId < 0L) return
+        if (folderId < 0L) return@withLock
         // A shared file needs membership in every requested folder, even when already stored.
-        folderSyncMutex.withLock {
-            if (playlistDao.getPlaylistByIdSync(folderId)?.isDownloadFolder != true) return
+        val folderReady = folderSyncMutex.withLock {
+            if (playlistDao.getPlaylistByIdSync(folderId)?.isDownloadFolder != true) {
+                return@withLock false
+            }
             val members = playlistDao.getTracksForPlaylistSync(folderId).mapTo(HashSet()) { it.videoId }
             val additions = assets.filter { it.videoId !in members }.map {
                 PlaylistTrackEntity(playlistId = folderId, videoId = it.videoId, title = it.title,
@@ -678,17 +1052,27 @@ class DownloadRepository @Inject constructor(
                 val total = members.size + additions.size
                 playlistDao.updateSyncState(folderId, "SYNCING", total - missing.size, total)
             }
+            true
+        }
+        if (!folderReady) {
+            ObsidianLog.w("DownloadRepository", "Batch download skipped for '$playlistName': folder $folderId is not a download folder")
+            return@withLock
         }
         if (missing.isEmpty()) {
             reconcileFolderSyncState(folderId)
-            return
+            return@withLock
         }
+        // Starting a fresh batch clears this folder's earlier cancellations, but never
+        // another folder's cancellation for a shared track. The cancellation mutex is held across
+        // the whole launch so "Cancel playlist download" cannot be lost mid-batch.
         val dm = downloadManagerProvider.get()
         DownloadNotificationManager.prepareBatch(
             folderId = folderId,
+            folderName = playlistName,
             tracks = missing.map { Triple(it.videoId, it.title, it.artist) },
         )
         for (track in missing) {
+            downloadDao.clearFolderOverride(folderId, track.videoId)
             dm.startDownload(
                 videoId = track.videoId,
                 title = track.title,

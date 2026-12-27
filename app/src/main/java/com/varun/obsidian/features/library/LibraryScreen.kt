@@ -132,6 +132,8 @@ private class LibraryDialogState {
     var renamePlaylistName by mutableStateOf("")
     var playlistToEdit by mutableStateOf<PlaylistEntity?>(null)
     var playlistToDelete by mutableStateOf<PlaylistEntity?>(null)
+    var playlistToCancelDownload by mutableStateOf<PlaylistEntity?>(null)
+    var showCancelAllDownloadsConfirm by mutableStateOf(false)
     var showSpotifyImportDialog by mutableStateOf(false)
     var showYouTubeImportDialog by mutableStateOf(false)
 }
@@ -269,6 +271,29 @@ private fun LibraryScreenContent(
                                     }
                                 }
                             } else {
+                                if (uiState.activeDownloads.isNotEmpty()) {
+                                    item(key = "downloads_cancel_all") {
+                                        Box(
+                                            modifier = Modifier
+                                                .elasticListOverscrollItem(downloadsOverscroll, "downloads_cancel_all")
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = { dialogState.showCancelAllDownloadsConfirm = true },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(14.dp),
+                                                colors = ButtonDefaults.outlinedButtonColors(
+                                                    contentColor = MaterialTheme.colorScheme.primary
+                                                )
+                                            ) {
+                                                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(17.dp))
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("Cancel all downloads", fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
+                                }
                                 itemsIndexed(currentList, key = { index, playlist -> "${playlist.id}_$index" }) { index, playlist ->
                                     Box(modifier = Modifier.elasticListOverscrollItem(downloadsOverscroll, "${playlist.id}_$index")) {
                                         PlaylistListItem(
@@ -280,6 +305,9 @@ private fun LibraryScreenContent(
                                                 dialogState.playlistToRename = playlist
                                             },
                                             onDelete = { dialogState.playlistToDelete = playlist },
+                                            onCancelDownload = if (playlist.isDownloadFolder && playlist.syncState == "SYNCING") {
+                                                { dialogState.playlistToCancelDownload = playlist }
+                                            } else null,
                                             activeDownloads = uiState.activeDownloads,
                                             folderActiveProgress = uiState.folderActiveProgress[playlist.id] ?: 0f,
                                             localArtworkByUrl = uiState.localArtworkByUrl
@@ -1071,6 +1099,8 @@ private fun LibraryDialogsHost(
             dialogState.playlistToEdit != null ||
             dialogState.playlistToRename != null ||
             dialogState.playlistToDelete != null ||
+            dialogState.playlistToCancelDownload != null ||
+            dialogState.showCancelAllDownloadsConfirm ||
             dialogState.showSpotifyImportDialog ||
             dialogState.showYouTubeImportDialog ||
             pendingTrackForPlaylist != null
@@ -1081,6 +1111,8 @@ private fun LibraryDialogsHost(
         shouldResetCover = false
         dialogState.playlistToRename = null
         dialogState.playlistToDelete = null
+        dialogState.playlistToCancelDownload = null
+        dialogState.showCancelAllDownloadsConfirm = false
         dialogState.showSpotifyImportDialog = false
         dialogState.showYouTubeImportDialog = false
         viewModel.dismissPendingImportedTrack()
@@ -1097,6 +1129,50 @@ private fun LibraryDialogsHost(
                 scope.launch { snackbarHostState.showSnackbar(message) }
             }
             dialogState.playlistToDelete = null
+        }
+    )
+
+    val playlistToCancel = dialogState.playlistToCancelDownload
+    ObsidianDialog(
+        useLightThemePalette = true,
+        visible = playlistToCancel != null,
+        useDialogWindow = true,
+        hazeState = null,
+        onDismissRequest = { dialogState.playlistToCancelDownload = null },
+        title = "Cancel playlist download",
+        message = "Stop downloading songs for '${playlistToCancel?.name.orEmpty()}'? Songs already downloaded will be kept.",
+        confirmText = "Cancel download",
+        dismissText = "Keep downloading",
+        isDestructive = true,
+        onConfirm = {
+            val folder = playlistToCancel
+            dialogState.playlistToCancelDownload = null
+            folder?.let { target ->
+                viewModel.cancelFolderDownload(target.id) { count ->
+                    val message = if (count > 0) "Cancelled" else "Nothing to cancel"
+                    android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    )
+
+    ObsidianDialog(
+        useLightThemePalette = true,
+        visible = dialogState.showCancelAllDownloadsConfirm,
+        useDialogWindow = true,
+        hazeState = null,
+        onDismissRequest = { dialogState.showCancelAllDownloadsConfirm = false },
+        title = "Cancel all downloads",
+        message = "Stop all active downloads? Songs already downloaded will be kept.",
+        confirmText = "Cancel all",
+        dismissText = "Keep downloading",
+        isDestructive = true,
+        onConfirm = {
+            dialogState.showCancelAllDownloadsConfirm = false
+            viewModel.cancelAllDownloads { count ->
+                val message = if (count > 0) "Cancelled" else "Nothing to cancel"
+                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+            }
         }
     )
 
@@ -2084,6 +2160,7 @@ fun PlaylistListItem(
     onEdit: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    onCancelDownload: (() -> Unit)? = null,
     activeDownloads: List<DownloadEntity> = emptyList(),
     folderActiveProgress: Float? = null,
     localArtworkByUrl: Map<String, String> = emptyMap()
@@ -2197,11 +2274,15 @@ fun PlaylistListItem(
                     trackColor = ObsidianChrome.neutral(Color.White.copy(alpha = 0.12f), MaterialTheme.obsidian.textSecondary.copy(alpha = 0.18f))
                 )
             } else {
-                val trackCountText = if (playlist.isDownloadFolder && playlist.syncState == "ERROR") {
-                    "${playlist.syncProgress}/${playlist.syncTotal} downloaded · Open to retry"
-                } else when (playlist.trackCount) {
-                    1 -> "1 song"
-                    else -> pluralStringResource(R.plurals.refactor_songs_count, playlist.trackCount, playlist.trackCount)
+                val trackCountText = when {
+                    playlist.isDownloadFolder && playlist.syncState == "CANCELLED" ->
+                        "${playlist.syncProgress}/${playlist.syncTotal} downloaded · Cancelled"
+                    playlist.isDownloadFolder && playlist.syncState == "ERROR" ->
+                        "${playlist.syncProgress}/${playlist.syncTotal} downloaded · Open to retry"
+                    else -> when (playlist.trackCount) {
+                        1 -> "1 song"
+                        else -> pluralStringResource(R.plurals.refactor_songs_count, playlist.trackCount, playlist.trackCount)
+                    }
                 }
                 Text(
                     text = trackCountText,
@@ -2230,6 +2311,16 @@ fun PlaylistListItem(
                 onDismissRequest = { showMenu = false },
                 containerColor = ObsidianChrome.neutral(Color(0xFF1E2028), MaterialTheme.obsidian.bgSurfaceElevated)
             ) {
+                if (onCancelDownload != null) {
+                    DropdownMenuItem(
+                        text = { Text("Cancel playlist download", color = ObsidianChrome.neutral(Color(0xFFEF5350), Color(0xFF9A252B))) },
+                        onClick = {
+                            showMenu = false
+                            onCancelDownload()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null, tint = ObsidianChrome.neutral(Color(0xFFEF5350), Color(0xFF9A252B))) }
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Rename", color = ObsidianChrome.neutral(Color.White, MaterialTheme.obsidian.textPrimary)) },
                     onClick = {
