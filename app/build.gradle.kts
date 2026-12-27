@@ -81,6 +81,8 @@ android {
             buildConfigField("boolean", "VERBOSE_LOGGING", "false")
         }
         debug {
+            // Test-only build: installs beside the official com.varun.obsidian app.
+            applicationIdSuffix = ".test"
             if (keystorePropsFile != null) {
                 signingConfig = signingConfigs.getByName("release")
             } else {
