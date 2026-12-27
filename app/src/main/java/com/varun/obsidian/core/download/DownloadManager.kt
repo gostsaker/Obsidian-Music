@@ -588,15 +588,17 @@ class DownloadManager @Inject constructor(
         onComplete: suspend () -> Unit = {}
     ) {
         if (videoId.isBlank()) {
+            ObsidianLog.w("DownloadManager", "Download skipped: empty video id for folder $folderId")
             downloadScope.launch { runCatching { onComplete() } }
             return
         }
         val nowMs = System.currentTimeMillis()
         if (!bypassRejectedCooldown && isRejectedCooldownActive(rejectedCooldowns[videoId], nowMs)) {
-            ObsidianLog.d("DownloadManager", "Skipping download for $videoId during 403 cooldown")
+            ObsidianLog.w("DownloadManager", "Download skipped for $videoId: stream URL was rejected (HTTP 403) recently; retry later")
             downloadScope.launch { runCatching { onComplete() } }
             return
         }
+        ObsidianLog.i("DownloadManager", "Download requested for $videoId in folder $folderId")
 
         val job = downloadScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val publication = Publication()
@@ -606,9 +608,13 @@ class DownloadManager @Inject constructor(
             var stagedTaggedFile: File? = null
             var transferCommitted = false
             var wifiOnlyAborted = false
+            var failureReason: String? = null
             var enrichmentDeferred: kotlinx.coroutines.Deferred<EnrichedDownloadBundle>? = null
             try {
-                if (!downloadRepository.isFolderMember(folderId, videoId)) return@launch
+                if (!downloadRepository.isFolderMember(folderId, videoId)) {
+                    ObsidianLog.w("DownloadManager", "Download skipped for $videoId: track is not a member of folder $folderId")
+                    return@launch
+                }
                 val local = AudioStreamRepository.isLocalMediaId(videoId)
                 // Idempotency check: if track is already downloaded and file exists, skip audio transfer
                 // while repairing missing offline artwork if needed.
@@ -1023,12 +1029,15 @@ class DownloadManager @Inject constructor(
                     )
                     transferCommitted = true
                 }
+                ObsidianLog.i("DownloadManager", "Download completed for $videoId")
             } catch (e: WifiOnlyAbortedException) {
                 wifiOnlyAborted = true
+                failureReason = "Wi-Fi only downloads is enabled; connect to Wi-Fi to continue"
                 ObsidianLog.w("DownloadManager", "Download blocked for $videoId: Wi-Fi only downloads enabled on metered network")
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                ObsidianLog.w("DownloadManager", "Download failed: ${ObsidianLog.describe(e)}")
+                failureReason = describeDownloadFailure(e)
+                ObsidianLog.w("DownloadManager", "Download failed for $videoId: $failureReason (${ObsidianLog.describe(e)})")
             } finally {
                 enrichmentDeferred?.cancel()
                 if (acquired) downloadSemaphore.release()
@@ -1069,6 +1078,23 @@ class DownloadManager @Inject constructor(
             }
         }
         owner.start()
+    }
+
+    internal fun describeDownloadFailure(e: Throwable): String {
+        val raw = e.message.orEmpty().trim()
+        return when {
+            e is InsufficientStorageException -> "Not enough free storage (keep at least 128 MB free)"
+            raw.contains("Stream URL was rejected", ignoreCase = true) ||
+                raw.contains("Unsuccessful response: 403", ignoreCase = true) -> "Stream was rejected (HTTP 403). Try again later"
+            raw.contains("Unsuccessful response: 404", ignoreCase = true) -> "Audio stream not found (HTTP 404)"
+            raw.contains("No downloadable audio stream", ignoreCase = true) -> "No downloadable audio stream was found"
+            raw.contains("Unexpected non-audio", ignoreCase = true) -> "Server returned an invalid audio stream"
+            raw.contains("Incomplete", ignoreCase = true) || raw.contains("Missing or invalid audio", ignoreCase = true) ->
+                "Downloaded audio was incomplete or invalid"
+            raw.contains("timeout", ignoreCase = true) || raw.contains("timed out", ignoreCase = true) -> "Network timed out"
+            raw.isNotBlank() -> raw.take(180)
+            else -> e.javaClass.simpleName.ifBlank { "Unknown download error" }
+        }
     }
 
     internal companion object {

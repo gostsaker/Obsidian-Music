@@ -546,6 +546,72 @@ class DownloadRepository @Inject constructor(
 
     fun isDownloadsAllowedNow(): Boolean = userPreferencesManager.downloadsAllowedNow
 
+    /**
+     * Single-track download entry point shared by the player, track action sheets and discovery.
+     *
+     * Unlike the old path, this verifies that the folder membership actually exists before the
+     * download job is launched. Previously the job could exit immediately at its folder-membership
+     * guard when `addTrackToPlaylist` rejected or skipped the row, while the UI still showed
+     * "Downloading...", making the download appear to cancel itself.
+     */
+    suspend fun enqueueSingleTrackDownload(
+        folderId: Long,
+        videoId: String,
+        title: String,
+        artist: String,
+        thumbnailUrl: String,
+        metadata: com.varun.obsidian.core.download.DownloadTrackMetadata? = null,
+        onComplete: suspend () -> Unit = {},
+    ): Boolean {
+        if (videoId.isBlank()) {
+            ObsidianLog.w("DownloadRepository", "Single download skipped: empty video id")
+            return false
+        }
+        val folder = playlistDao.getPlaylistByIdSync(folderId)?.takeIf { it.isDownloadFolder }
+        if (folder == null) {
+            ObsidianLog.w("DownloadRepository", "Single download skipped for $videoId: folder $folderId not found")
+            return false
+        }
+        folderSyncMutex.withLock {
+            if (playlistDao.isTrackInPlaylist(folderId, videoId)) return@withLock
+            val inserted = playlistDao.insertTracks(listOf(
+                PlaylistTrackEntity(
+                    playlistId = folderId,
+                    videoId = videoId,
+                    title = title,
+                    artist = artist,
+                    thumbnailUrl = thumbnailUrl,
+                )
+            ))
+            if (inserted.any { it != -1L } || playlistDao.isTrackInPlaylist(folderId, videoId)) {
+                playlistDao.updateTrackCount(folderId)
+                playlistDao.updateCoverArtUrl(
+                    folderId,
+                    playlistDao.getTopThumbnailsForPlaylist(folderId).joinToString(",")
+                )
+            }
+        }
+        if (!playlistDao.isTrackInPlaylist(folderId, videoId)) {
+            ObsidianLog.w("DownloadRepository", "Single download skipped for $videoId: folder membership was not created")
+            return false
+        }
+        ObsidianLog.i("DownloadRepository", "Single download enqueued for $videoId in folder ${folder.id}")
+        downloadManagerProvider.get().startDownload(
+            videoId = videoId,
+            title = title,
+            artist = artist,
+            thumbnailUrl = thumbnailUrl,
+            playlistName = folder.name,
+            metadata = metadata,
+            folderId = folderId,
+            onComplete = {
+                reconcileFolderSyncState(folderId)
+                onComplete()
+            }
+        )
+        return true
+    }
+
     suspend fun enqueueBatchFolderDownload(
         playlistName: String,
         tracks: List<PlaylistTrackEntity>,

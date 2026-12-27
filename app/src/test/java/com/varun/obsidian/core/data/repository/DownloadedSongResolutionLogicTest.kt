@@ -353,6 +353,22 @@ class DownloadedSongResolutionLogicTest {
     }
 
     @Test
+    fun singleDownloadFailureReasonsArePhoneReadable() {
+        assertEquals(
+            "Stream was rejected (HTTP 403). Try again later",
+            DownloadManager.describeDownloadFailure(java.io.IOException("Stream URL was rejected (HTTP 403) after re-extracting. Retry later."))
+        )
+        assertEquals(
+            "No downloadable audio stream was found",
+            DownloadManager.describeDownloadFailure(IllegalStateException("No downloadable audio stream"))
+        )
+        assertEquals(
+            "Downloaded audio was incomplete or invalid",
+            DownloadManager.describeDownloadFailure(IllegalStateException("Missing or invalid audio data"))
+        )
+    }
+
+    @Test
     fun downloadQualitySelection_prefersBestBitrateOpusOr256AacInsteadOfDowngradingTo128M4a() {
         val m4a128 = StreamFormat(codec = "m4a", kbps = 128)
         val opus160 = StreamFormat(codec = "opus", kbps = 160)

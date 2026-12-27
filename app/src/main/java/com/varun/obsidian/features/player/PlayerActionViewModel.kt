@@ -949,11 +949,6 @@ class PlayerActionViewModel @Inject constructor(
         albumName: String = "",
     ) {
         viewModelScope.launch {
-            val folder = playlistRepository.getPlaylistByIdSync(folderId)?.takeIf { it.isDownloadFolder } ?: return@launch
-            val playlistName = folder.name
-            playlistRepository.addTrackToPlaylist(folderId, com.varun.obsidian.core.music.SearchResult(
-                videoId = videoId, title = title, uploader = artist, thumbnailUrl = thumbnailUrl
-            ))
             val nowPlayingItem = playbackController.playbackState.value.currentMediaItem
             val cachedAlbum = albumName.trim().ifBlank {
                 nowPlayingItem?.takeIf { it.mediaId == videoId }
@@ -967,18 +962,22 @@ class PlayerActionViewModel @Inject constructor(
                 album = cachedAlbum,
                 lyrics = cachedLyrics,
             )
-            downloadManager.startDownload(
-                videoId = videoId,
-                title = title,
-                artist = artist,
-                thumbnailUrl = thumbnailUrl,
-                playlistName = playlistName,
-                metadata = metadata,
-                folderId = folderId,
-                onComplete = {
-                    downloadRepository.reconcileFolderSyncState(folderId)
-                }
-            )
+            val enqueued = runCatching {
+                downloadRepository.enqueueSingleTrackDownload(
+                    folderId = folderId,
+                    videoId = videoId,
+                    title = title,
+                    artist = artist,
+                    thumbnailUrl = thumbnailUrl,
+                    metadata = metadata,
+                )
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                ObsidianLog.w("PlayerActionVM", "Single download could not be started for $videoId: ${ObsidianLog.describe(e)}", e)
+            }.getOrDefault(false)
+            if (!enqueued) {
+                ObsidianLog.w("PlayerActionVM", "Single download was not enqueued for $videoId (folder $folderId)")
+            }
         }
     }
 }
