@@ -82,8 +82,23 @@ jobs:
           test -f "$APK"
           BUILD_TOOLS="$(dirname "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)")"
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK"
-          "$BUILD_TOOLS/aapt2" dump badging "$APK" | grep -E "^(package:|native-code:)"
-          "$BUILD_TOOLS/aapt2" dump badging "$APK" | grep -q "name='com.varun.obsidian.test'"
+          BADGING="$("$BUILD_TOOLS/aapt2" dump badging "$APK")"
+          printf '%s\n' "$BADGING" | grep -E "^(package:|native-code:|application-label:)"
+          printf '%s\n' "$BADGING" | grep -q "name='com.varun.obsidian.test'"
+          printf '%s\n' "$BADGING" | grep -q "^application-label:'Obsidian Music Plus'"
+          MANIFEST_TREE="$RUNNER_TEMP/manifest-tree.txt"
+          "$BUILD_TOOLS/aapt2" dump xmltree "$APK" --file AndroidManifest.xml > "$MANIFEST_TREE"
+          grep -Fq 'com.varun.obsidian.test.fileprovider' "$MANIFEST_TREE"
+          grep -Fq 'com.varun.obsidian.test.auto.artwork' "$MANIFEST_TREE"
+          grep -Fq 'com.varun.obsidian.test.widget.ACTION_PLAY_PAUSE' "$MANIFEST_TREE"
+          if grep -Eq 'authorities[^"]*"com\.varun\.obsidian\.(fileprovider|auto\.artwork|androidx-startup)' "$MANIFEST_TREE"; then
+            echo "Found provider authority that would clash with the official app" >&2
+            exit 1
+          fi
+          if grep -Eq '"com\.varun\.obsidian\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"' "$MANIFEST_TREE"; then
+            echo "Found permission that would clash with the official app" >&2
+            exit 1
+          fi
           unzip -l "$APK" | grep -q 'lib/armeabi-v7a/'
 
       - name: Upload debug APK

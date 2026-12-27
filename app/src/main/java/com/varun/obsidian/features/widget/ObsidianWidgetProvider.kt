@@ -15,6 +15,7 @@ import android.util.SizeF
 import android.widget.RemoteViews
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import com.varun.obsidian.BuildConfig
 import com.varun.obsidian.MainActivity
 import com.varun.obsidian.R
 import com.varun.obsidian.core.playback.NowPlayingState
@@ -138,9 +139,9 @@ internal object WidgetBitmapCache {
 abstract class ObsidianWidgetProvider : AppWidgetProvider() {
 
     companion object {
-        const val ACTION_PLAY_PAUSE = "com.varun.obsidian.widget.ACTION_PLAY_PAUSE"
-        const val ACTION_NEXT = "com.varun.obsidian.widget.ACTION_NEXT"
-        const val ACTION_PREV = "com.varun.obsidian.widget.ACTION_PREV"
+        val ACTION_PLAY_PAUSE = "${BuildConfig.APPLICATION_ID}.widget.ACTION_PLAY_PAUSE"
+        val ACTION_NEXT = "${BuildConfig.APPLICATION_ID}.widget.ACTION_NEXT"
+        val ACTION_PREV = "${BuildConfig.APPLICATION_ID}.widget.ACTION_PREV"
 
         private val coroutineScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 

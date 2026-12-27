@@ -165,9 +165,9 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PLAY_PAUSE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_NEXT" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PREV" />
+                <action android:name="${applicationId}.widget.ACTION_PLAY_PAUSE" />
+                <action android:name="${applicationId}.widget.ACTION_NEXT" />
+                <action android:name="${applicationId}.widget.ACTION_PREV" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -180,9 +180,9 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PLAY_PAUSE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_NEXT" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PREV" />
+                <action android:name="${applicationId}.widget.ACTION_PLAY_PAUSE" />
+                <action android:name="${applicationId}.widget.ACTION_NEXT" />
+                <action android:name="${applicationId}.widget.ACTION_PREV" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -195,9 +195,9 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PLAY_PAUSE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_NEXT" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PREV" />
+                <action android:name="${applicationId}.widget.ACTION_PLAY_PAUSE" />
+                <action android:name="${applicationId}.widget.ACTION_NEXT" />
+                <action android:name="${applicationId}.widget.ACTION_PREV" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -210,9 +210,9 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PLAY_PAUSE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_NEXT" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PREV" />
+                <action android:name="${applicationId}.widget.ACTION_PLAY_PAUSE" />
+                <action android:name="${applicationId}.widget.ACTION_NEXT" />
+                <action android:name="${applicationId}.widget.ACTION_PREV" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -225,9 +225,9 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PLAY_PAUSE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_NEXT" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PREV" />
+                <action android:name="${applicationId}.widget.ACTION_PLAY_PAUSE" />
+                <action android:name="${applicationId}.widget.ACTION_NEXT" />
+                <action android:name="${applicationId}.widget.ACTION_PREV" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
