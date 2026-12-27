@@ -208,6 +208,7 @@ class ObsidianApplication : Application(), Configuration.Provider, ImageLoaderFa
             ObsidianLog.w("ObsidianApp", "Recent crash loop detected (>=3 crashes in 2m); deferring background startup jobs")
         }
         NotificationManager.init(this)
+        com.varun.obsidian.core.notifications.DownloadNotificationManager.init(this)
 
         if (!inCrashLoopSafeMode) {
             CoroutineScope(Dispatchers.IO).launch {

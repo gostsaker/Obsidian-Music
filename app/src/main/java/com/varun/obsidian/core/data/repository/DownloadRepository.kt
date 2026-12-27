@@ -15,6 +15,7 @@ import com.varun.obsidian.core.data.local.PlaylistEntity
 import com.varun.obsidian.core.data.local.PlaylistTrackEntity
 import com.varun.obsidian.core.data.local.UserPreferencesManager
 import com.varun.obsidian.core.download.DownloadManager
+import com.varun.obsidian.core.notifications.DownloadNotificationManager
 import com.varun.obsidian.core.utils.ObsidianLog
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -58,6 +59,11 @@ class DownloadRepository @Inject constructor(
     }
 
     companion object {
+        private val ACTIVE_DOWNLOAD_STATUSES = setOf(
+            DownloadState.PENDING.name,
+            DownloadState.DOWNLOADING.name,
+        )
+
         @Volatile
         var instance: DownloadRepository? = null
             private set
@@ -462,11 +468,22 @@ class DownloadRepository @Inject constructor(
         downloadDao.insertDownload(download)
         indexEntity(download)
         downloadDao.beginTransfer(folderId)
+        DownloadNotificationManager.onDownloadStarted(
+            videoId = download.videoId,
+            title = download.title,
+            artist = download.artist,
+            folderId = folderId,
+        )
     }
 
     suspend fun updateProgress(videoId: String, progress: Float, status: String) {
         downloadDao.updateProgress(videoId, progress, status)
         downloadsById[videoId]?.let { downloadsById[videoId] = it.copy(progress = progress, status = status) }
+        DownloadNotificationManager.onProgress(videoId, progress, status)
+    }
+
+    fun notifyDownloadFailed(videoId: String, title: String, reason: String) {
+        DownloadNotificationManager.onFailed(videoId, title, reason)
     }
 
     suspend fun markCompleted(videoId: String, path: String, artworkPath: String? = null) {
@@ -481,6 +498,7 @@ class DownloadRepository @Inject constructor(
                     progress = 1.0f
                 )
             )
+            DownloadNotificationManager.onCompleted(videoId, existing.title)
         }
     }
 
@@ -524,6 +542,7 @@ class DownloadRepository @Inject constructor(
                     progress = 1.0f,
                 )
             )
+            DownloadNotificationManager.onCompleted(videoId, cleanTitle.ifBlank { existing.title })
         }
     }
 
@@ -535,9 +554,17 @@ class DownloadRepository @Inject constructor(
         }
     }
 
-    suspend fun markFailed(videoId: String) {
+    suspend fun markFailed(videoId: String, reason: String? = null) {
+        val previous = downloadsById[videoId] ?: downloadDao.getDownloadSync(videoId)
         downloadDao.markFailed(videoId)
         downloadsById[videoId]?.let { downloadsById[videoId] = it.copy(status = DownloadState.FAILED.name, progress = 0f) }
+        if (previous != null && previous.status in ACTIVE_DOWNLOAD_STATUSES) {
+            DownloadNotificationManager.onFailed(
+                videoId = videoId,
+                title = previous.title,
+                reason = reason?.takeIf { it.isNotBlank() } ?: "Download failed",
+            )
+        }
     }
 
     suspend fun discardCancelledDownload(videoId: String) {
@@ -657,6 +684,10 @@ class DownloadRepository @Inject constructor(
             return
         }
         val dm = downloadManagerProvider.get()
+        DownloadNotificationManager.prepareBatch(
+            folderId = folderId,
+            tracks = missing.map { Triple(it.videoId, it.title, it.artist) },
+        )
         for (track in missing) {
             dm.startDownload(
                 videoId = track.videoId,

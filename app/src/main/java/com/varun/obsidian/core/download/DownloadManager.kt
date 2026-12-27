@@ -589,12 +589,15 @@ class DownloadManager @Inject constructor(
     ) {
         if (videoId.isBlank()) {
             ObsidianLog.w("DownloadManager", "Download skipped: empty video id for folder $folderId")
+            downloadRepository.notifyDownloadFailed(videoId, title, "Invalid song")
             downloadScope.launch { runCatching { onComplete() } }
             return
         }
         val nowMs = System.currentTimeMillis()
         if (!bypassRejectedCooldown && isRejectedCooldownActive(rejectedCooldowns[videoId], nowMs)) {
-            ObsidianLog.w("DownloadManager", "Download skipped for $videoId: stream URL was rejected (HTTP 403) recently; retry later")
+            val reason = "Stream was rejected (HTTP 403) recently; retry later"
+            ObsidianLog.w("DownloadManager", "Download skipped for $videoId: $reason")
+            downloadRepository.notifyDownloadFailed(videoId, title, reason)
             downloadScope.launch { runCatching { onComplete() } }
             return
         }
@@ -613,6 +616,7 @@ class DownloadManager @Inject constructor(
             try {
                 if (!downloadRepository.isFolderMember(folderId, videoId)) {
                     ObsidianLog.w("DownloadManager", "Download skipped for $videoId: track is not a member of folder $folderId")
+                    downloadRepository.notifyDownloadFailed(videoId, title, "Song is no longer in this download folder")
                     return@launch
                 }
                 val local = AudioStreamRepository.isLocalMediaId(videoId)
@@ -644,6 +648,7 @@ class DownloadManager @Inject constructor(
                         }
                     }
                     ObsidianLog.w("DownloadManager", "Download blocked for $videoId: Wi-Fi only downloads enabled on metered network")
+                    downloadRepository.notifyDownloadFailed(videoId, title, "Wi-Fi only downloads is enabled; connect to Wi-Fi")
                     return@launch
                 }
 
@@ -1058,8 +1063,13 @@ class DownloadManager @Inject constructor(
                             runCatching {
                                 if (terminalState == DownloadState.PENDING) {
                                     downloadRepository.updateProgress(videoId, 0f, DownloadState.PENDING.name)
+                                    downloadRepository.notifyDownloadFailed(
+                                        videoId,
+                                        title,
+                                        failureReason ?: "Wi-Fi only downloads is enabled; connect to Wi-Fi",
+                                    )
                                 } else {
-                                    downloadRepository.markFailed(videoId)
+                                    downloadRepository.markFailed(videoId, failureReason)
                                 }
                             }
                         }
