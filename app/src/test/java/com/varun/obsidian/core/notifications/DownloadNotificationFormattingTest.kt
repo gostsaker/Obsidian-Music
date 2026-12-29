@@ -42,6 +42,47 @@ class DownloadNotificationFormattingTest {
     }
 
     @Test
+    fun downloadedSuccessTitleUsesDownloadedPrefixAndFallback() {
+        assertEquals("Downloaded: O Mere Dil Ke Chain", formatDownloadedSuccessTitle("  O Mere Dil Ke Chain  "))
+        assertEquals("Downloaded: Unknown song", formatDownloadedSuccessTitle("   "))
+    }
+
+    @Test
+    fun batchDownloadedDetailsGroupTitlesQuietlyAndCapLongLists() {
+        val two = formatBatchDownloadedDetails(listOf("First Song", "Second Song"), maxLines = 5)
+        assertEquals("Downloaded: First Song\nDownloaded: Second Song", two)
+
+        val many = formatBatchDownloadedDetails((1..5).map { "Song $it" }, maxLines = 2)
+        assertTrue(many.startsWith("…and 3 more\n"))
+        assertTrue(many.endsWith("Downloaded: Song 5"))
+        assertEquals("1 song downloaded", formatBatchDownloadedSummary(1))
+        assertEquals("5 songs downloaded", formatBatchDownloadedSummary(5))
+    }
+
+    @Test
+    fun completedSongRemovesOnlyItsActiveNotificationEntry() {
+        DownloadNotificationManager.clear()
+        try {
+            DownloadNotificationManager.prepareBatch(
+                folderId = 7L,
+                folderName = "Road Trip",
+                tracks = listOf(
+                    Triple("v1", "First Song", "Artist A"),
+                    Triple("v2", "Second Song", "Artist B"),
+                ),
+            )
+            DownloadNotificationManager.onCompleted("v1", "First Song")
+            val remaining = DownloadNotificationManager.currentCancelTarget()
+            assertEquals("v2", remaining?.videoId)
+            assertEquals("Second Song", remaining?.title)
+            DownloadNotificationManager.onFailed("v2", "Second Song", "Network error")
+            assertNull(DownloadNotificationManager.currentCancelTarget())
+        } finally {
+            DownloadNotificationManager.clear()
+        }
+    }
+
+    @Test
     fun cancellingNotificationTargetRemovesOnlyTrackedSongAndAdvances() {
         DownloadNotificationManager.clear()
         try {

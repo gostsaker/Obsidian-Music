@@ -114,7 +114,8 @@ fun LibraryScreen(
     onNavigateToLikedSongs: () -> Unit = {},
     onNavigateToPlaylist: (Long) -> Unit = {},
     onNavigateToHistory: () -> Unit = {},
-    onNavigateToArtist: (String) -> Unit = {}
+    onNavigateToArtist: (String) -> Unit = {},
+    openDownloadsRequest: Long = 0L,
 ) {
     LibraryScreenContent(
         viewModel = viewModel,
@@ -122,6 +123,7 @@ fun LibraryScreen(
         onNavigateToPlaylist = onNavigateToPlaylist,
         onNavigateToHistory = onNavigateToHistory,
         onNavigateToArtist = onNavigateToArtist,
+        openDownloadsRequest = openDownloadsRequest,
     )
 }
 
@@ -145,11 +147,16 @@ private fun LibraryScreenContent(
     onNavigateToPlaylist: (Long) -> Unit,
     onNavigateToHistory: () -> Unit,
     onNavigateToArtist: (String) -> Unit,
+    openDownloadsRequest: Long = 0L,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var selectedTab by remember { mutableStateOf("Library") }
     val libraryListState = rememberLazyListState()
     var favoritesExpanded by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(openDownloadsRequest) {
+        if (openDownloadsRequest > 0L) selectedTab = "Downloads"
+    }
 
     LaunchedEffect(Unit) {
         libraryListState.scrollToItem(0, 0)

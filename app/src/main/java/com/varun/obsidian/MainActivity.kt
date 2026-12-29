@@ -201,6 +201,7 @@ class MainActivity : ComponentActivity() {
 
         if (savedInstanceState == null) {
             scheduleDownloadCancelAction(intent)
+            scheduleOpenDownloadsAction(intent)
         }
 
         // ── Deferred non-critical startup work ──
@@ -279,6 +280,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         scheduleDownloadCancelAction(intent)
+        scheduleOpenDownloadsAction(intent)
     }
 
     private fun scheduleDownloadCancelAction(intent: Intent?) {
@@ -289,6 +291,17 @@ class MainActivity : ComponentActivity() {
         cancelIntent.action = null
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             if (!isFinishing && !isDestroyed) showDownloadCancelChooser()
+        }
+    }
+
+    private fun scheduleOpenDownloadsAction(intent: Intent?) {
+        val openIntent = intent ?: return
+        if (openIntent.action != com.varun.obsidian.core.notifications.DownloadNotificationManager.ACTION_OPEN_DOWNLOADS) {
+            return
+        }
+        openIntent.action = null
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            if (!isFinishing && !isDestroyed) appViewModel.requestOpenDownloads()
         }
     }
 
@@ -402,6 +415,7 @@ fun ObsidianApp(
     val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
 
     val isPlayerMaximizedByVm by appViewModel.isPlayerMaximized.collectAsStateWithLifecycle()
+    val openDownloadsRequest by appViewModel.openDownloadsRequests.collectAsStateWithLifecycle()
 
     val isPlayerOpen by remember {
         androidx.compose.runtime.derivedStateOf { morphController.isVisible }
@@ -416,6 +430,21 @@ fun ObsidianApp(
         if (activity?.intent?.getBooleanExtra("open_update", false) == true) {
             navController.safeNavigate("check_update")
             activity.intent?.removeExtra("open_update")
+        }
+    }
+    LaunchedEffect(openDownloadsRequest) {
+        if (openDownloadsRequest > 0L) {
+            appViewModel.setSelectionModeActive(false)
+            appViewModel.setPlayerMaximized(false)
+            isHistoryDrawerOpen = false
+            if (morphController.isVisible) morphController.snapCollapsed(coroutineScope)
+            if (currentRoute != "library") {
+                navController.navigate("library") {
+                    popUpTo("home") { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
         }
     }
 
@@ -759,7 +788,8 @@ fun ObsidianApp(
                         onNavigateToLikedSongs = { navController.safeNavigate("liked_songs") },
                         onNavigateToArtist = { id -> navController.safeNavigate("artist/${android.net.Uri.encode(id)}") },
                         onNavigateToPlaylist = { playlistId -> navController.safeNavigate("playlist/$playlistId") },
-                        onNavigateToHistory = { navController.safeNavigate("history") }
+                        onNavigateToHistory = { navController.safeNavigate("history") },
+                        openDownloadsRequest = openDownloadsRequest,
                     ) 
                 }
                 composable("history") {

@@ -36,4 +36,11 @@ class AppViewModel @Inject constructor() : ViewModel() {
     fun triggerSearchTabReset() {
         _searchTabResetTrigger.value = System.currentTimeMillis()
     }
+
+    private val _openDownloadsRequests = MutableStateFlow(0L)
+    val openDownloadsRequests: StateFlow<Long> = _openDownloadsRequests.asStateFlow()
+
+    fun requestOpenDownloads() {
+        _openDownloadsRequests.value = _openDownloadsRequests.value + 1L
+    }
 }

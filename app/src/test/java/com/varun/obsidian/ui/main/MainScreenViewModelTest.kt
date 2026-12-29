@@ -20,6 +20,16 @@ class MainScreenViewModelTest {
     val viewModel = MainScreenViewModel(FakeMyModelRepository())
     assertEquals(viewModel.uiState.first(), MainScreenUiState.Loading)
   }
+
+  @Test
+  fun openDownloadsRequestsIncrementForEveryNotificationTap() = runTest {
+    val viewModel = AppViewModel()
+    assertEquals(0L, viewModel.openDownloadsRequests.value)
+    viewModel.requestOpenDownloads()
+    assertEquals(1L, viewModel.openDownloadsRequests.value)
+    viewModel.requestOpenDownloads()
+    assertEquals(2L, viewModel.openDownloadsRequests.value)
+  }
 }
 
 private class FakeMyModelRepository : DataRepository {

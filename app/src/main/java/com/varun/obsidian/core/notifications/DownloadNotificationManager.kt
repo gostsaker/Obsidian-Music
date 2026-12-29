@@ -45,6 +45,20 @@ internal fun formatDownloadFailureDetails(failed: List<DownloadNotificationFailu
     } + if (failed.size > maxLines) "\n…and ${failed.size - maxLines} more" else ""
 }
 
+internal fun formatDownloadedSuccessTitle(title: String): String =
+    "Downloaded: ${title.trim().ifBlank { "Unknown song" }}"
+
+internal fun formatBatchDownloadedSummary(count: Int): String =
+    if (count == 1) "1 song downloaded" else "$count songs downloaded"
+
+internal fun formatBatchDownloadedDetails(titles: List<String>, maxLines: Int = 10): String {
+    if (titles.isEmpty()) return ""
+    val lines = titles.map(::formatDownloadedSuccessTitle)
+    if (lines.size <= maxLines) return lines.joinToString("\n")
+    val hidden = lines.size - maxLines
+    return "…and $hidden more\n" + lines.takeLast(maxLines).joinToString("\n")
+}
+
 /**
  * Single, throttled system notification for active downloads and their final outcome.
  *
@@ -56,7 +70,11 @@ object DownloadNotificationManager {
     private const val TAG = "DownloadNotifications"
     internal const val CHANNEL_ID = "OBSIDIAN_DOWNLOADS"
     val ACTION_CANCEL_DOWNLOADS = "${BuildConfig.APPLICATION_ID}.action.CANCEL_DOWNLOADS"
+    val ACTION_OPEN_DOWNLOADS = "${BuildConfig.APPLICATION_ID}.action.OPEN_DOWNLOADS"
     private const val NOTIFICATION_ID = 4101
+    private const val SINGLE_SUCCESS_NOTIFICATION_ID = 4102
+    private const val BATCH_SUCCESS_NOTIFICATION_ID = 4104
+    private const val SUCCESS_GROUP_KEY = "com.varun.obsidian.DOWNLOAD_SUCCESS"
     private const val THROTTLE_MS = 900L
 
     private data class ActiveDownload(
@@ -65,6 +83,7 @@ object DownloadNotificationManager {
         val artist: String,
         val folderId: Long,
         val folderName: String,
+        val isBatch: Boolean = false,
         val progress: Float = 0f,
         val status: String = "PENDING",
     )
@@ -77,6 +96,9 @@ object DownloadNotificationManager {
         var cancelled: Int = 0,
         var currentVideoId: String? = null,
         var lastPostedAt: Long = 0L,
+        var batchFolderName: String = "",
+        val batchCompletedTitles: MutableList<String> = ArrayList(),
+        var lastSingleSuccessTitle: String? = null,
     )
 
     private var context: Context? = null
@@ -116,10 +138,18 @@ object DownloadNotificationManager {
     fun prepareBatch(folderId: Long, folderName: String, tracks: List<Triple<String, String, String>>) {
         if (tracks.isEmpty()) return
         val state = ensureSession()
+        if (state.active.isEmpty() && state.batchCompletedTitles.isEmpty()) {
+            cancelNotification(BATCH_SUCCESS_NOTIFICATION_ID)
+        }
+        state.batchFolderName = folderName.ifBlank { state.batchFolderName }
         for ((videoId, title, artist) in tracks) {
             if (videoId.isBlank()) continue
-            if (state.active.containsKey(videoId)) continue
-            state.active[videoId] = ActiveDownload(videoId, title, artist, folderId, folderName)
+            val existing = state.active[videoId]
+            if (existing != null) {
+                state.active[videoId] = existing.copy(isBatch = true)
+                continue
+            }
+            state.active[videoId] = ActiveDownload(videoId, title, artist, folderId, folderName, isBatch = true)
             state.total += 1
             if (state.currentVideoId == null) state.currentVideoId = videoId
         }
@@ -178,6 +208,20 @@ object DownloadNotificationManager {
         val state = session ?: return
         val existing = state.active.remove(videoId) ?: return
         state.completed += 1
+        val cleanTitle = title.trim().ifBlank { existing.title.trim() }.ifBlank { "Unknown song" }
+        if (existing.isBatch) {
+            state.batchCompletedTitles += cleanTitle
+            postBatchSuccess(state, cleanTitle)
+        } else {
+            state.lastSingleSuccessTitle = cleanTitle
+            val isPureSingleSuccess = state.active.isEmpty() &&
+                state.total == 1 &&
+                state.failed.isEmpty() &&
+                state.cancelled == 0
+            if (!isPureSingleSuccess) {
+                postSingleSuccess(cleanTitle, SINGLE_SUCCESS_NOTIFICATION_ID)
+            }
+        }
         advanceCurrent(state)
         maybeFinish(state)
     }
@@ -235,7 +279,9 @@ object DownloadNotificationManager {
     @Synchronized
     fun clear() {
         session = null
-        context?.let { ctx -> runCatching { NotificationManagerCompat.from(ctx).cancel(NOTIFICATION_ID) } }
+        cancelNotification(NOTIFICATION_ID)
+        cancelNotification(SINGLE_SUCCESS_NOTIFICATION_ID)
+        cancelNotification(BATCH_SUCCESS_NOTIFICATION_ID)
     }
 
     private fun ensureSession(): SessionState {
@@ -254,7 +300,16 @@ object DownloadNotificationManager {
             postProgress(force = true)
             return
         }
-        postSummary(state)
+        val pureSingleSuccess = state.total == 1 &&
+            state.failed.isEmpty() &&
+            state.cancelled == 0 &&
+            state.batchCompletedTitles.isEmpty() &&
+            state.lastSingleSuccessTitle != null
+        if (pureSingleSuccess) {
+            postSingleSuccess(state.lastSingleSuccessTitle.orEmpty(), NOTIFICATION_ID)
+        } else {
+            postSummary(state)
+        }
         session = null
     }
 
@@ -286,7 +341,7 @@ object DownloadNotificationManager {
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setContentIntent(openAppIntent(ctx))
+            .setContentIntent(openDownloadsIntent(ctx))
 
         builder.addAction(
             android.R.drawable.ic_menu_close_clear_cancel,
@@ -294,6 +349,51 @@ object DownloadNotificationManager {
             cancelChoiceIntent(ctx),
         )
         postIfAllowed(ctx, builder)
+    }
+
+    private fun postSingleSuccess(title: String, notificationId: Int) {
+        val ctx = context ?: return
+        val successTitle = formatDownloadedSuccessTitle(title)
+        val builder = NotificationCompat.Builder(ctx, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle(successTitle)
+            .setContentText("Tap to open Downloads")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(successTitle))
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(openDownloadsIntent(ctx))
+        postIfAllowed(ctx, builder, notificationId)
+    }
+
+    private fun postBatchSuccess(state: SessionState, latestTitle: String) {
+        val ctx = context ?: return
+        val count = state.batchCompletedTitles.size
+        val successTitle = formatDownloadedSuccessTitle(latestTitle)
+        val summary = formatBatchDownloadedSummary(count)
+        val details = formatBatchDownloadedDetails(state.batchCompletedTitles)
+        val builder = NotificationCompat.Builder(ctx, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle(successTitle)
+            .setContentText(summary)
+            .setSubText(state.batchFolderName.takeIf { it.isNotBlank() })
+            .setStyle(NotificationCompat.BigTextStyle().bigText(details.ifBlank { summary }))
+            .setNumber(count)
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setGroup(SUCCESS_GROUP_KEY)
+            .setGroupSummary(true)
+            .setContentIntent(openDownloadsIntent(ctx))
+        postIfAllowed(ctx, builder, BATCH_SUCCESS_NOTIFICATION_ID)
     }
 
     private fun postSummary(state: SessionState) {
@@ -323,7 +423,7 @@ object DownloadNotificationManager {
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setContentIntent(openAppIntent(ctx))
+            .setContentIntent(openDownloadsIntent(ctx))
         postIfAllowed(ctx, builder)
     }
 
@@ -340,8 +440,9 @@ object DownloadNotificationManager {
         )
     }
 
-    private fun openAppIntent(ctx: Context): PendingIntent {
+    private fun openDownloadsIntent(ctx: Context): PendingIntent {
         val intent = Intent(ctx, com.varun.obsidian.MainActivity::class.java).apply {
+            action = ACTION_OPEN_DOWNLOADS
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         return PendingIntent.getActivity(
@@ -352,7 +453,16 @@ object DownloadNotificationManager {
         )
     }
 
-    private fun postIfAllowed(ctx: Context, builder: NotificationCompat.Builder) {
+    private fun cancelNotification(notificationId: Int) {
+        val ctx = context ?: return
+        runCatching { NotificationManagerCompat.from(ctx).cancel(notificationId) }
+    }
+
+    private fun postIfAllowed(
+        ctx: Context,
+        builder: NotificationCompat.Builder,
+        notificationId: Int = NOTIFICATION_ID,
+    ) {
         val hasPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED
@@ -364,7 +474,7 @@ object DownloadNotificationManager {
             return
         }
         try {
-            NotificationManagerCompat.from(ctx).notify(NOTIFICATION_ID, builder.build())
+            NotificationManagerCompat.from(ctx).notify(notificationId, builder.build())
         } catch (e: SecurityException) {
             ObsidianLog.w(TAG, "Download notification rejected: ${ObsidianLog.describe(e)}")
         }
