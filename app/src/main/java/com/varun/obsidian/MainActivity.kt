@@ -10,6 +10,7 @@ import com.varun.obsidian.theme.ObsidianArtworkTheme
 
 import com.varun.obsidian.core.ui.backdropSource
 import com.varun.obsidian.core.utils.ObsidianLog
+import com.varun.obsidian.core.utils.rememberReducedMotion
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -36,6 +37,8 @@ import dev.chrisbanes.haze.HazeState
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.tween
@@ -566,7 +569,9 @@ fun ObsidianApp(
     val crossfadeStateForSketch by playbackController.crossfadeCoordinatorInstance.crossfadeState.collectAsStateWithLifecycle()
     val rawTrackTransitionStyle by userPreferencesManager.trackTransitionStyleFlow.collectAsStateWithLifecycle()
     val reducedEffects by userPreferencesManager.reducedEffectsFlow.collectAsStateWithLifecycle()
-    val trackTransitionStyle = if (reducedEffects) com.varun.obsidian.core.data.local.TrackTransitionStyle.CLASSIC else rawTrackTransitionStyle
+    val systemReducedMotion = rememberReducedMotion()
+    val reduceAllMotion = reducedEffects || systemReducedMotion
+    val trackTransitionStyle = if (reduceAllMotion) com.varun.obsidian.core.data.local.TrackTransitionStyle.CLASSIC else rawTrackTransitionStyle
     val isSketchTransitionEnabled = trackTransitionStyle != com.varun.obsidian.core.data.local.TrackTransitionStyle.CLASSIC
     val hasTrack by remember { androidx.compose.runtime.derivedStateOf { playbackState.value.currentMediaItem != null } }
     val sharedSketchSession = remember { SketchTransitionSession() }
@@ -607,7 +612,7 @@ fun ObsidianApp(
     }
     val bottomChromeClearance by animateDpAsState(
         ObsidianLayout.chromeClearance(navigationBottom, tabsPresent, miniPresent, classicDock, scrollCompact),
-        animationSpec = if (reducedEffects) androidx.compose.animation.core.snap() else spring(
+        animationSpec = if (reduceAllMotion) androidx.compose.animation.core.snap() else spring(
             dampingRatio = 0.84f,
             stiffness = 260f,
         ),
@@ -708,10 +713,22 @@ fun ObsidianApp(
                     .frozenPlayerGlassSource(frozenPlayerGlass, canPreparePlayerGlass) {
                         hasTrack && !morphController.isVisible
                     },
-                enterTransition = { fadeIn(tween(300)) + scaleIn(initialScale = 0.95f, animationSpec = tween(300)) },
-                exitTransition = { fadeOut(tween(300)) + scaleOut(targetScale = 0.95f, animationSpec = tween(300)) },
-                popEnterTransition = { fadeIn(tween(300)) + scaleIn(initialScale = 0.95f, animationSpec = tween(300)) },
-                popExitTransition = { fadeOut(tween(300)) + scaleOut(targetScale = 0.95f, animationSpec = tween(300)) }
+                enterTransition = {
+                    if (reduceAllMotion) EnterTransition.None
+                    else fadeIn(tween(300)) + scaleIn(initialScale = 0.95f, animationSpec = tween(300))
+                },
+                exitTransition = {
+                    if (reduceAllMotion) ExitTransition.None
+                    else fadeOut(tween(300)) + scaleOut(targetScale = 0.95f, animationSpec = tween(300))
+                },
+                popEnterTransition = {
+                    if (reduceAllMotion) EnterTransition.None
+                    else fadeIn(tween(300)) + scaleIn(initialScale = 0.95f, animationSpec = tween(300))
+                },
+                popExitTransition = {
+                    if (reduceAllMotion) ExitTransition.None
+                    else fadeOut(tween(300)) + scaleOut(targetScale = 0.95f, animationSpec = tween(300))
+                }
             ) {
                 composable(
                     route = "home"
@@ -925,8 +942,10 @@ fun ObsidianApp(
 
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showBottomNav && !isSelectionModeActive,
-                        enter = androidx.compose.animation.slideInVertically(initialOffsetY = { it }, animationSpec = tween(400)),
-                        exit = androidx.compose.animation.slideOutVertically(targetOffsetY = { it }, animationSpec = tween(400)),
+                        enter = if (reduceAllMotion) EnterTransition.None
+                            else androidx.compose.animation.slideInVertically(initialOffsetY = { it }, animationSpec = tween(400)),
+                        exit = if (reduceAllMotion) ExitTransition.None
+                            else androidx.compose.animation.slideOutVertically(targetOffsetY = { it }, animationSpec = tween(400)),
                         modifier = Modifier.align(Alignment.BottomCenter)
                     ) {
                         BottomNavigationBar(
@@ -942,7 +961,7 @@ fun ObsidianApp(
                             classicExpanded = classicExpanded,
                             onClassicExpandedChange = { classicExpanded = it },
                             compactOnScroll = scrollCompact,
-                            reduceDockMotion = reducedEffects,
+                            reduceDockMotion = reduceAllMotion,
 
                             onPlayerContainerBoundsChanged = { playerContainerBounds = it },
                             isMorphOverlayActiveProvider = { morphController.isVisible },
@@ -1006,7 +1025,7 @@ fun ObsidianApp(
                     }
                     if (discoverOpen && discoverAvailable) {
                         com.varun.obsidian.features.discovery.DiscoveryReel(
-                            discoveryViewModel, reducedEffects,
+                            discoveryViewModel, reduceAllMotion,
                             onArtistOpen = { artistId ->
                                 playbackController.setDiscoveryAudioOwned(false)
                                 discoverOpen = false

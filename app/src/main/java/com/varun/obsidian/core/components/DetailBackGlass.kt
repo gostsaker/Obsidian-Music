@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import com.varun.obsidian.core.ui.backdropSource
 import com.varun.obsidian.core.ui.detailBackdropPreview
+import com.varun.obsidian.core.utils.rememberReducedMotion
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeState
@@ -30,6 +31,7 @@ private fun supportsLiveDetailBlur() =
 
 /** The arrow samples only the artwork and scrolling content, never its own foreground. */
 internal fun Modifier.detailBackGlassSource(backdrop: HazeState): Modifier = composed {
+    if (rememberReducedMotion()) return@composed this
     if (supportsLiveDetailBlur()) {
         this.hazeSource(backdrop, zIndex = 0f, key = DetailBackPageLayer)
     } else {
@@ -50,7 +52,12 @@ internal fun Modifier.detailBackGlass(backdrop: HazeState? = null): Modifier {
             fallbackTint = HazeTint(Color.Transparent),
         )
     }
+    val reducedEffects = rememberReducedMotion()
     val face = when {
+        reducedEffects -> Modifier.background(
+            if (ObsidianChrome.lightMode) Color(0xCCF4F1EA) else Color(0xCC303946),
+            CircleShape,
+        )
         backdrop == null -> Modifier.background(Color(0x80303946), CircleShape)
         supportsLiveDetailBlur() -> Modifier.hazeEffect(backdrop, liveStyle) {
             // This dedicated small surface does not depend on the app's broad effects shortcut.

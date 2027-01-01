@@ -3,6 +3,8 @@ package com.varun.obsidian.core.components
 import com.varun.obsidian.theme.ObsidianChrome
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloat
@@ -205,8 +207,10 @@ fun BottomNavigationBar(
     ) {
         AnimatedVisibility(
             visible = !isHistoryDrawerOpen,
-            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(tween(180)),
-            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(tween(160)),
+            enter = if (reduceDockMotion) EnterTransition.None
+                else slideInVertically(initialOffsetY = { it }) + fadeIn(tween(180)),
+            exit = if (reduceDockMotion) ExitTransition.None
+                else slideOutVertically(targetOffsetY = { it }) + fadeOut(tween(160)),
         ) {
             BoxWithConstraints(
                 modifier = Modifier

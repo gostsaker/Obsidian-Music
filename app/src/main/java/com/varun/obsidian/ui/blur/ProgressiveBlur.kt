@@ -5,11 +5,13 @@ import android.graphics.Shader
 import android.os.Build
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.varun.obsidian.core.utils.rememberReducedMotion
 
 /**
  * Specification for spatially varying blur radius across a composable.
@@ -47,7 +49,8 @@ data class MultiStopVerticalBlurRadiusSpec(
 fun Modifier.blur(
     blurRadiusSpec: BlurRadiusSpec,
     edgeTreatment: BlurredEdgeTreatment = BlurredEdgeTreatment.Rectangle
-): Modifier {
+): Modifier = composed {
+    val reduceMotion = rememberReducedMotion()
     val (startDp, endDp) = when (blurRadiusSpec) {
         is VerticalGradientBlurRadiusSpec -> blurRadiusSpec.startRadius to blurRadiusSpec.endRadius
         is MultiStopVerticalBlurRadiusSpec -> {
@@ -58,16 +61,16 @@ fun Modifier.blur(
     }
 
     val maxRadiusDp = maxOf(startDp, endDp)
-    if (maxRadiusDp <= 0.dp) return this
+    if (maxRadiusDp <= 0.dp) return@composed this
 
-    return this.graphicsLayer {
+    this.graphicsLayer {
         val shape = edgeTreatment.shape
         if (shape != null) {
             this.clip = true
             this.shape = shape
         }
 
-        if (!com.varun.obsidian.core.utils.PerformanceMode.isReducedEffects() &&
+        if (!reduceMotion &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
         ) {
             val maxPx = maxRadiusDp.toPx().coerceAtLeast(1f)

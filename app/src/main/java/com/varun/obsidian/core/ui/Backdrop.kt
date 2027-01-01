@@ -1,6 +1,7 @@
 package com.varun.obsidian.core.ui
 
 import android.os.Build
+import androidx.compose.foundation.background
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -20,6 +21,7 @@ import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.round
+import com.varun.obsidian.core.utils.rememberReducedMotion
 import com.varun.obsidian.features.player.fluid.canvas.StackBlur
 import dev.chrisbanes.haze.*
 import kotlinx.coroutines.CancellationException
@@ -68,6 +70,9 @@ internal fun Modifier.backdropSource(
     previewRefreshMs: Long = 120L,
     previewAllowed: () -> Boolean = { true },
 ): Modifier = composed {
+    // Reduced effects replaces sampling/blur with plain translucent glass: no readbacks,
+    // no layers, and no RenderEffect cost while scrolling on low-RAM or older phones.
+    if (rememberReducedMotion()) return@composed this
     val native = nativeBackdrop()
     val primary = if (native) this.hazeSource(state, zIndex = zIndex) else this
     if (native && !retainPreview) return@composed primary
@@ -140,6 +145,11 @@ internal fun Modifier.backdropEffect(
     useStyleFallback: Boolean = false,
     block: (HazeEffectScope.() -> Unit)? = null,
 ): Modifier = composed {
+    if (rememberReducedMotion()) {
+        val fill = style.backgroundColor.takeIf { it != Color.Unspecified && it.alpha > 0f }
+            ?: Color(0xF01A1C24)
+        return@composed this.background(fill)
+    }
     if (nativeBackdrop()) return@composed this.hazeEffect(state, style) {
         if (!useStyleFallback) fallbackTint = HazeTint(Color(0xE61A1C24))
         block?.invoke(this)

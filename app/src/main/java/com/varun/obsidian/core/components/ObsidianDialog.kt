@@ -36,6 +36,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import com.varun.obsidian.theme.ObsidianChrome
 import com.varun.obsidian.theme.ObsidianLightPalette
+import com.varun.obsidian.core.utils.rememberReducedMotion
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -185,6 +186,7 @@ fun ObsidianDialog(
     onOverlayMountedChanged: ((Boolean) -> Unit)? = null,
     content: @Composable (ColumnScope.() -> Unit)? = null
 ) {
+    val reduceMotion = rememberReducedMotion()
     var isVisible by remember { mutableStateOf(false) }
     LaunchedEffect(visible) { isVisible = visible }
     val config = LocalConfiguration.current
@@ -246,7 +248,9 @@ fun ObsidianDialog(
                     }
                 )
                 .padding(horizontal = metrics.cardPadHorizontalDp.dp, vertical = metrics.cardPadVerticalDp.dp)
-                .animateContentSize(animationSpec = spring(dampingRatio = 0.8f, stiffness = 300f))
+                .animateContentSize(
+                    animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.8f, stiffness = 300f)
+                )
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -256,7 +260,7 @@ fun ObsidianDialog(
                         if (drawCardSurface) {
                             Modifier.graphicsLayer {
                                 alpha = contentAlpha
-                                if (blurRadius > 0.1f && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                                if (!reduceMotion && blurRadius > 0.1f && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                                     renderEffect = android.graphics.RenderEffect.createBlurEffect(
                                         blurRadius, blurRadius, android.graphics.Shader.TileMode.CLAMP
                                     ).asComposeRenderEffect()
@@ -270,7 +274,15 @@ fun ObsidianDialog(
                 if (title != null) {
                     androidx.compose.animation.AnimatedContent(
                         targetState = title,
-                        transitionSpec = { androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(300)) togetherWith androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300)) },
+                        transitionSpec = {
+                            if (reduceMotion) {
+                                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(0)) togetherWith
+                                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(0))
+                            } else {
+                                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(300)) togetherWith
+                                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300))
+                            }
+                        },
                         label = "dialogTitle"
                     ) { targetTitle ->
                         Text(
@@ -315,8 +327,10 @@ fun ObsidianDialog(
 
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showButtons,
-                    enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(300)) + androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(300)),
-                    exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300)) + androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(300))
+                    enter = if (reduceMotion) EnterTransition.None
+                        else androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(300)) + androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(300)),
+                    exit = if (reduceMotion) ExitTransition.None
+                        else androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300)) + androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(300))
                 ) {
                     if (useLightShell) {
                         Row(
@@ -398,7 +412,7 @@ fun ObsidianDialog(
         LaunchedEffect(visible) {
             if (visible) isDialogWindowPresent = true
             else {
-                kotlinx.coroutines.delay(350)
+                if (!reduceMotion) kotlinx.coroutines.delay(350)
                 isDialogWindowPresent = false
             }
         }
@@ -411,7 +425,7 @@ fun ObsidianDialog(
                     window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                         window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                        window.setBackgroundBlurRadius(80)
+                        window.setBackgroundBlurRadius(if (reduceMotion) 0 else 80)
                     }
                 }
             }
@@ -442,16 +456,22 @@ fun ObsidianDialog(
                     ) {
                         AnimatedVisibility(
                             visible = isVisible,
-                            enter = fadeIn(tween(280)),
-                            exit = fadeOut(tween(220))
+                            enter = if (reduceMotion) EnterTransition.None else fadeIn(tween(280)),
+                            exit = if (reduceMotion) ExitTransition.None else fadeOut(tween(220))
                         ) {
                             val blurRadius by this@AnimatedVisibility.transition.animateFloat(
-                                transitionSpec = { spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow) },
+                                transitionSpec = {
+                                    if (reduceMotion) snap()
+                                    else spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
+                                },
                                 label = "BlurRadius"
                             ) { state -> if (state == EnterExitState.Visible) 0f else 20f }
 
                             val contentScale by this@AnimatedVisibility.transition.animateFloat(
-                                transitionSpec = { spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow) },
+                                transitionSpec = {
+                                    if (reduceMotion) snap()
+                                    else spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow)
+                                },
                                 label = "Scale"
                             ) { state -> if (state == EnterExitState.Visible) 1f else 0.90f }
 
@@ -463,7 +483,14 @@ fun ObsidianDialog(
                                 label = "Alpha"
                             ) { state -> if (state == EnterExitState.Visible) 1f else 0f }
 
-                            dialogInnerCard(blurRadius, contentScale, 32.dp, contentAlpha, availableHeightDp, true)
+                            dialogInnerCard(
+                                if (reduceMotion) 0f else blurRadius,
+                                if (reduceMotion) 1f else contentScale,
+                                32.dp,
+                                if (reduceMotion) 1f else contentAlpha,
+                                availableHeightDp,
+                                true,
+                            )
                         }
                     }
                 }
@@ -490,8 +517,8 @@ fun ObsidianDialog(
         // Full-screen overlay with dim backdrop & smooth iOS spring animations
         AnimatedVisibility(
             visible = isVisible,
-            enter = fadeIn(tween(280)),
-            exit = fadeOut(tween(220))
+            enter = if (reduceMotion) EnterTransition.None else fadeIn(tween(280)),
+            exit = if (reduceMotion) ExitTransition.None else fadeOut(tween(220))
         ) {
             val currentMountedCallback by rememberUpdatedState(onOverlayMountedChanged)
             DisposableEffect(Unit) {
@@ -499,18 +526,25 @@ fun ObsidianDialog(
                 onDispose { currentMountedCallback?.invoke(false) }
             }
             val blurRadius by this@AnimatedVisibility.transition.animateFloat(
-                transitionSpec = { spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow) },
+                transitionSpec = {
+                    if (reduceMotion) snap()
+                    else spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
+                },
                 label = "BlurRadius"
             ) { state -> if (state == EnterExitState.Visible) 0f else 20f }
 
             val contentScale by this@AnimatedVisibility.transition.animateFloat(
-                transitionSpec = { spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow) },
+                transitionSpec = {
+                    if (reduceMotion) snap()
+                    else spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow)
+                },
                 label = "Scale"
             ) { state -> if (state == EnterExitState.Visible) 1f else 0.90f }
 
             val contentAlpha by this@AnimatedVisibility.transition.animateFloat(
                 transitionSpec = {
-                    if (targetState == EnterExitState.Visible) tween(280, easing = FastOutSlowInEasing)
+                    if (reduceMotion) snap()
+                    else if (targetState == EnterExitState.Visible) tween(280, easing = FastOutSlowInEasing)
                     else tween(200, easing = FastOutLinearInEasing)
                 },
                 label = "Alpha"
@@ -519,7 +553,8 @@ fun ObsidianDialog(
             val targetBackdropAlpha = if (hazeState != null) 0.35f else 0.55f
             val backdropAlpha by this@AnimatedVisibility.transition.animateFloat(
                 transitionSpec = {
-                    if (targetState == EnterExitState.Visible) tween(280, easing = LinearOutSlowInEasing)
+                    if (reduceMotion) snap()
+                    else if (targetState == EnterExitState.Visible) tween(280, easing = LinearOutSlowInEasing)
                     else tween(220, easing = FastOutLinearInEasing)
                 },
                 label = "BackdropAlpha"
@@ -565,7 +600,14 @@ fun ObsidianDialog(
                             onClick = {}
                         )
                     ) {
-                        dialogInnerCard(blurRadius, contentScale, 32.dp, contentAlpha, availableHeightDp, true)
+                        dialogInnerCard(
+                            if (reduceMotion) 0f else blurRadius,
+                            if (reduceMotion) 1f else contentScale,
+                            32.dp,
+                            if (reduceMotion) 1f else contentAlpha,
+                            availableHeightDp,
+                            true,
+                        )
                     }
                 }
             }

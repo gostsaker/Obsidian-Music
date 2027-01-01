@@ -1,6 +1,8 @@
 ﻿package com.varun.obsidian.core.ui
 
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import com.varun.obsidian.core.utils.rememberReducedMotion
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeEffectScope
 import dev.chrisbanes.haze.HazeInputScale
@@ -18,9 +20,9 @@ fun Modifier.optimizedHazeEffect(
     state: HazeState,
     style: HazeStyle = HazeStyle.Unspecified,
     block: (HazeEffectScope.() -> Unit)? = null,
-): Modifier {
-    if (com.varun.obsidian.core.utils.PerformanceMode.isReducedEffects()) return this
-    return backdropEffect(state, style) {
+): Modifier = composed {
+    if (rememberReducedMotion()) return@composed this
+    backdropEffect(state, style) {
         inputScale = HazeInputScale.Fixed(0.33f)
         canDrawArea = { true }
         block?.invoke(this)

@@ -3,6 +3,9 @@ package com.varun.obsidian.core.utils
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Global reduced-effects switch for low-RAM / older devices.
@@ -16,6 +19,8 @@ object PerformanceMode {
     const val MODE_REDUCED = 1
 
     @Volatile private var reduced = false
+    private val _reducedEffectsFlow = MutableStateFlow(false)
+    val reducedEffectsFlow: StateFlow<Boolean> = _reducedEffectsFlow.asStateFlow()
 
     internal fun isLowEndDevice(context: Context): Boolean {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -33,6 +38,7 @@ object PerformanceMode {
             MODE_FULL -> false
             else -> isLowEndDevice(context)
         }
+        _reducedEffectsFlow.value = reduced
     }
 
     fun getMode(context: Context): Int =
@@ -46,6 +52,7 @@ object PerformanceMode {
             MODE_FULL -> false
             else -> isLowEndDevice(context)
         }
+        _reducedEffectsFlow.value = reduced
     }
 
     fun isReducedEffects(): Boolean = reduced

@@ -92,7 +92,11 @@ class DownloadManager @Inject constructor(
         val preferredArtworkUrl: String = "",
     )
 
-    private val downloadSemaphore = kotlinx.coroutines.sync.Semaphore(3)
+    // Low-RAM phones get a single active transfer so scrolling/playback stays responsive;
+    // larger devices keep the existing 3-way batch concurrency.
+    private val lowRamDevice = com.varun.obsidian.core.utils.PerformanceMode.isLowEndDevice(context)
+    private val downloadSemaphore = kotlinx.coroutines.sync.Semaphore(if (lowRamDevice) 1 else 3)
+    private val progressReportIntervalMs = if (lowRamDevice) 1_500L else 800L
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeCalls = ConcurrentHashMap<String, okhttp3.Call>()
     // Folders waiting for each video. Used by folder-scoped cancellation so it also catches jobs
@@ -926,7 +930,7 @@ class DownloadManager @Inject constructor(
                                             chunkRead += bytes
 
                                             val now = System.currentTimeMillis()
-                                            if (now - lastProgressUpdate >= 800L) {
+                                            if (now - lastProgressUpdate >= progressReportIntervalMs) {
                                                 val rawRatio = bytesCopied.toFloat() / estimatedTotalBytes.toFloat()
                                                 val progress = if (totalBytes > 0L) {
                                                     rawRatio.coerceIn(0.01f, 0.95f)

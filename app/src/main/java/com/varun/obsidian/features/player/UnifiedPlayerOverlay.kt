@@ -68,7 +68,7 @@ import com.varun.obsidian.core.components.PlayPauseButton
 import com.varun.obsidian.core.components.SketchTransitionSession
 import com.varun.obsidian.core.components.quantizeMiniPlayerRingStep
 import com.varun.obsidian.core.playback.PlaybackState
-import com.varun.obsidian.core.utils.PerformanceMode
+import com.varun.obsidian.core.utils.rememberReducedMotion
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.PI
@@ -235,7 +235,8 @@ fun UnifiedPlayerOverlay(
         val restingPillColor = ObsidianChrome.exactPillSurfaceColor(isLightMode, detailPillTint)
         val restingPillBorder = remember(isLightMode) { ObsidianChrome.exactPillBorderBrush(isLightMode) }
         val (_, morphAccentColor) = rememberMorphAccentPair(playbackState.nowPlaying.artworkUri)
-        val auraPaintNeeded = !PerformanceMode.isReducedEffects()
+        val reduceMotion = rememberReducedMotion()
+        val auraPaintNeeded = !reduceMotion
 
         val currentPlayPause by rememberUpdatedState(onPlayPause)
         val currentNext by rememberUpdatedState(onNext)

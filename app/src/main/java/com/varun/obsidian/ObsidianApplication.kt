@@ -162,6 +162,7 @@ class ObsidianApplication : Application(), Configuration.Provider, ImageLoaderFa
         super.onCreate()
         com.varun.obsidian.core.utils.ObsidianCrashHandler.install(this)
         com.varun.obsidian.core.utils.PerformanceMode.init(this)
+        com.varun.obsidian.core.utils.initReducedMotion(this)
         ObsidianApplicationHolder.attach(this)
 
         ObsidianLog.init(this)

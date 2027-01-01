@@ -2,6 +2,7 @@ package com.varun.obsidian.core.components
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -15,6 +16,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import com.varun.obsidian.core.utils.rememberReducedMotion
 import com.varun.obsidian.theme.AnimationTokens
 
 /**
@@ -28,11 +30,12 @@ fun Modifier.pressableScale(
     hapticsEnabled: Boolean = true,
 ): Modifier = composed {
     var isPressed by remember { mutableStateOf(false) }
+    val reduceMotion = rememberReducedMotion()
     val performHaptic = if (hapticsEnabled) rememberObsidianHaptics() else null
 
     val scale by animateFloatAsState(
         targetValue = if (enabled && isPressed) pressedScale.coerceIn(0.85f, 1f) else 1f,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 450f),
+        animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.85f, stiffness = 450f),
         label = "press_scale"
     )
 

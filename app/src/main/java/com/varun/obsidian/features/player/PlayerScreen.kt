@@ -463,6 +463,7 @@ import dev.chrisbanes.haze.hazeChild
 import dev.chrisbanes.haze.HazeInputScale
 
 import com.varun.obsidian.core.ui.optimizedHazeEffect
+import com.varun.obsidian.core.utils.rememberReducedMotion
 
 import com.varun.obsidian.core.artwork.MotionArtistArtRepository
 
@@ -1216,7 +1217,9 @@ fun PlayerScreen(
 
     val rawTrackTransitionStyle by actionViewModel.userPreferencesManager.trackTransitionStyleFlow.collectAsStateWithLifecycle()
     val reducedEffects by actionViewModel.userPreferencesManager.reducedEffectsFlow.collectAsStateWithLifecycle()
-    val trackTransitionStyle = if (reducedEffects) com.varun.obsidian.core.data.local.TrackTransitionStyle.CLASSIC else rawTrackTransitionStyle
+    val systemReducedMotion = rememberReducedMotion()
+    val reduceMotion = reducedEffects || systemReducedMotion
+    val trackTransitionStyle = if (reduceMotion) com.varun.obsidian.core.data.local.TrackTransitionStyle.CLASSIC else rawTrackTransitionStyle
 
     val useSketchTransition = trackTransitionStyle != com.varun.obsidian.core.data.local.TrackTransitionStyle.CLASSIC
 
