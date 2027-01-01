@@ -226,6 +226,7 @@ fun PlaylistScreen(
             .filter { it.status == "PENDING" || it.status == "DOWNLOADING" }
             .mapTo(HashSet()) { it.videoId }
     }
+    val downloadsByVideoId = remember(downloads) { downloads.associateBy { it.videoId } }
     val keyedRecommendations = remember(recommendations) {
         keyedTracks(recommendations) { it.videoId }
     }
@@ -812,7 +813,6 @@ fun PlaylistScreen(
 
         // Track List (filtered by the playlist-scoped search when active)
         val showDownloadIndicators = shouldShowDownloadTrackIndicators(playlist?.isDownloadFolder == true)
-        val downloadsByVideoId = remember(downloads) { downloads.associateBy { it.videoId } }
         itemsIndexed(filteredTracks, key = { _, track -> "track_${track.id}" }) { index, track ->
             val download = downloadsByVideoId[track.videoId]
             val searchResult = remember(track) {

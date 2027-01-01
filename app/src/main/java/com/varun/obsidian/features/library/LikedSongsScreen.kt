@@ -132,6 +132,7 @@ fun LikedSongsScreen(
                 it.artist.contains(searchQuery, ignoreCase = true)
         }
     }
+    val downloadsByVideoId = remember(downloads) { downloads.associateBy { it.videoId } }
 
     val isLandscape = isLandscapeViewport()
     Box(
@@ -391,7 +392,6 @@ fun LikedSongsScreen(
         }
 
         // Track List (filtered by the scoped search when active)
-        val downloadsByVideoId = remember(downloads) { downloads.associateBy { it.videoId } }
         itemsIndexed(filteredTracks, key = { _, track -> "liked_${track.id}" }) { index, track ->
             val download = downloadsByVideoId[track.videoId]
             val searchResult = remember(track) {
