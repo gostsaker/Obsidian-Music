@@ -71,6 +71,8 @@ android {
 
     buildTypes {
         release {
+            // Test-only build: release variant also installs beside the official app.
+            applicationIdSuffix = ".test"
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (keystorePropsFile != null) {

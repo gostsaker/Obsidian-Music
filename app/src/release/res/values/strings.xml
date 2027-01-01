@@ -1,0 +1,9 @@
+<resources>
+    <!-- Test-build only: distinguishes the release test install from the official app. -->
+    <string name="app_name">Obsidian Music Plus</string>
+    <string name="widget_name_mini">Obsidian Music Plus · Now playing 2×2</string>
+    <string name="widget_name_strip">Obsidian Music Plus · Now playing 4×1</string>
+    <string name="widget_name_classic">Obsidian Music Plus · Now playing 4×2</string>
+    <string name="widget_name_vertical">Obsidian Music Plus · Now playing 2×4</string>
+    <string name="widget_name_deluxe">Obsidian Music Plus · Now playing 4×4</string>
+</resources>

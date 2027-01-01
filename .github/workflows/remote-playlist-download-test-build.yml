@@ -108,3 +108,27 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Build release APK
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Verify release APK signing, package name, and ABIs
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/release/app-release.apk
+          test -f "$APK"
+          BUILD_TOOLS="$(dirname "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)")"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK"
+          BADGING="$("$BUILD_TOOLS/aapt2" dump badging "$APK")"
+          printf '%s\n' "$BADGING" | grep -E "^(package:|native-code:|application-label:)"
+          printf '%s\n' "$BADGING" | grep -q "name='com.varun.obsidian.test'"
+          printf '%s\n' "$BADGING" | grep -q "^application-label:'Obsidian Music Plus'"
+          unzip -l "$APK" | grep -q 'lib/armeabi-v7a/'
+
+      - name: Upload release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: obsidian-music-remote-playlist-download-test-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
