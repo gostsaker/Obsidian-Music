@@ -101,7 +101,9 @@ import com.varun.obsidian.core.artwork.MotionArtistArtRepository
 import com.varun.obsidian.core.shows.ArtistShow
 import com.varun.obsidian.core.shows.ArtistShowsRepository
 import com.varun.obsidian.core.components.TrackActionRow
+import com.varun.obsidian.core.components.CollectionDownloadButton
 import com.varun.obsidian.core.components.elasticGridOverscrollItem
+import com.varun.obsidian.core.data.repository.CollectionDownloadStatus
 import com.varun.obsidian.core.components.elasticListOverscrollItem
 import com.varun.obsidian.core.components.rememberElasticGridOverscroll
 import com.varun.obsidian.core.components.rememberElasticListOverscroll
@@ -109,6 +111,8 @@ import com.varun.obsidian.theme.SectionHeadingFontFamily
 import com.varun.obsidian.core.music.SearchResult
 import com.varun.obsidian.core.utils.ArtworkUtils
 import com.varun.obsidian.core.utils.ObsidianLog
+import com.varun.obsidian.core.utils.keyedTracks
+import com.varun.obsidian.core.utils.rememberReducedMotion
 import com.varun.obsidian.features.player.captureLandscapeCroppedBitmap
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
@@ -265,7 +269,10 @@ fun SharedArtistProfileContent(
     onTrackClick: (SearchResult) -> Unit,
     onShuffleClick: () -> Unit,
     onAlbumClick: (String) -> Unit,
-    onArtistClick: ((String) -> Unit)? = null
+    onArtistClick: ((String) -> Unit)? = null,
+    onDownloadClick: (() -> Unit)? = null,
+    downloadEnabled: Boolean = true,
+    downloadState: CollectionDownloadStatus = CollectionDownloadStatus(),
 ) {
     // Motion Art lookup for hero photo, transparent title logo, and palette colors
     val motionArtUpdates by MotionArtistArtRepository.updates.collectAsState()
@@ -277,6 +284,7 @@ fun SharedArtistProfileContent(
     }
 
     val lightDetail = ObsidianChrome.lightMode
+    val reduceMotion = rememberReducedMotion()
     val paletteContext = LocalContext.current
     val artworkUrl = motionArt?.heroUrl?.takeIf { it.isNotBlank() } ?: artistImageUrl
     val motionTone = remember(motionArt) {
@@ -402,7 +410,7 @@ fun SharedArtistProfileContent(
 
                 // Soft blurred foot merge (Obsidian aesthetic - active only when no canvas video,
                 // because a still blurred over a moving video would freeze the bottom of the video)
-                val softenFoot = canvasVideoUrl.isNullOrBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                val softenFoot = !reduceMotion && canvasVideoUrl.isNullOrBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                 if (softenFoot) {
                     AsyncImage(
                         model = remember(heroUrl) {
@@ -628,6 +636,19 @@ fun SharedArtistProfileContent(
                                     modifier = Modifier.size(24.dp)
                                 )
                             }
+
+                            // Download all of the artist's top songs as one collection.
+                            onDownloadClick?.let { download ->
+                                CollectionDownloadButton(
+                                    status = downloadState,
+                                    enabled = downloadEnabled,
+                                    onClick = download,
+                                    size = ArtistProfileGeometry.outerActionSize,
+                                    iconSize = 22.dp,
+                                    containerColor = ObsidianChrome.detailInk.copy(alpha = 0.16f),
+                                    contentColor = ObsidianChrome.detailInk,
+                                )
+                            }
                         }
                         Spacer(Modifier.height(ArtistProfileGeometry.afterActions))
                     }
@@ -730,16 +751,22 @@ fun SharedArtistProfileContent(
 
                     item(key = "top_songs_pager") {
                         Column(modifier = Modifier.elasticListOverscrollItem(listOverscroll, "top_songs_pager")) {
-                            val topSongs = remember(results) { results.take(20) }
+                            val chunkedTopSongs = remember(results) {
+                                keyedTracks(results.take(20)) { it.videoId }.chunked(4)
+                            }
                             val columnWidth = ArtistProfileGeometry.songsColumnWidth(configuration.screenWidthDp)
 
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = ObsidianLayout.inset),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                items(topSongs.chunked(4)) { column ->
+                                items(
+                                    chunkedTopSongs,
+                                    key = { column -> "top_col_${column.first().key}" },
+                                ) { column ->
                                     Column(Modifier.width(columnWidth)) {
-                                        column.forEach { song ->
+                                        column.forEach { keyed ->
+                                            val song = keyed.item
                                             val isCurrent = song.videoId == currentTrackId
                                             CompactSongRow(
                                                 song = song,
@@ -761,6 +788,7 @@ fun SharedArtistProfileContent(
                 if (albums.isNotEmpty()) {
                     item(key = "albums_section") {
                         Column(modifier = Modifier.elasticListOverscrollItem(listOverscroll, "albums_section")) {
+                            val keyedAlbums = remember(albums) { keyedTracks(albums) { it.videoId } }
                             SectionHeading(
                                 title = "Albums",
                                 onShowAll = if (albums.size > 4) ({ showAllSection = "Albums" to albums }) else null,
@@ -770,7 +798,8 @@ fun SharedArtistProfileContent(
                                 contentPadding = PaddingValues(horizontal = ObsidianLayout.inset),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                items(albums) { album ->
+                                items(keyedAlbums, key = { "album_${it.key}" }) { keyed ->
+                                    val album = keyed.item
                                     MediaShelfCard(
                                         item = album,
                                         onClick = { onAlbumClick(album.videoId) }
@@ -786,6 +815,7 @@ fun SharedArtistProfileContent(
                 if (singles.isNotEmpty()) {
                     item(key = "singles_section") {
                         Column(modifier = Modifier.elasticListOverscrollItem(listOverscroll, "singles_section")) {
+                            val keyedSingles = remember(singles) { keyedTracks(singles) { it.videoId } }
                             SectionHeading(
                                 title = "Singles & EPs",
                                 onShowAll = if (singles.size > 4) ({ showAllSection = "Singles & EPs" to singles }) else null,
@@ -795,7 +825,8 @@ fun SharedArtistProfileContent(
                                 contentPadding = PaddingValues(horizontal = ObsidianLayout.inset),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                items(singles) { single ->
+                                items(keyedSingles, key = { "single_${it.key}" }) { keyed ->
+                                    val single = keyed.item
                                     MediaShelfCard(
                                         item = single,
                                         onClick = { onAlbumClick(single.videoId) }
@@ -811,6 +842,7 @@ fun SharedArtistProfileContent(
                 if (featuredOn.isNotEmpty()) {
                     item(key = "featured_on_section") {
                         Column(modifier = Modifier.elasticListOverscrollItem(listOverscroll, "featured_on_section")) {
+                            val keyedFeaturedOn = remember(featuredOn) { keyedTracks(featuredOn) { it.videoId } }
                             SectionHeading(
                                 title = "Featured On",
                                 onShowAll = if (featuredOn.size > 4) ({ showAllSection = "Featured On" to featuredOn }) else null,
@@ -820,7 +852,8 @@ fun SharedArtistProfileContent(
                                 contentPadding = PaddingValues(horizontal = ObsidianLayout.inset),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                items(featuredOn) { item ->
+                                items(keyedFeaturedOn, key = { "featured_${it.key}" }) { keyed ->
+                                    val item = keyed.item
                                     MediaShelfCard(
                                         item = item,
                                         onClick = { onAlbumClick(item.videoId) }
@@ -836,12 +869,16 @@ fun SharedArtistProfileContent(
                 if (similarArtists.isNotEmpty()) {
                     item(key = "similar_artists_section") {
                         Column(modifier = Modifier.elasticListOverscrollItem(listOverscroll, "similar_artists_section")) {
+                            val keyedSimilarArtists = remember(similarArtists) {
+                                keyedTracks(similarArtists) { it.videoId }
+                            }
                             SectionHeading(title = "Fans Might Also Like", horizontalPadding = 18.dp)
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = ObsidianLayout.inset),
                                 horizontalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
-                                items(similarArtists) { artist ->
+                                items(keyedSimilarArtists, key = { "similar_${it.key}" }) { keyed ->
+                                    val artist = keyed.item
                                     val context = LocalContext.current
                                     Column(
                                         modifier = Modifier
@@ -1055,9 +1092,9 @@ fun SharedArtistProfileContent(
                                     modifier = Modifier.fillMaxWidth(),
                                     contentPadding = PaddingValues(bottom = 24.dp)
                                 ) {
-                                    items(uniqueItems, key = { it.videoId }) { song ->
+                                    items(uniqueItems, key = { "sheet_song_${it.videoId}" }) { song ->
                                         val isCurrent = song.videoId == currentTrackId
-                                        Box(modifier = Modifier.elasticListOverscrollItem(sheetListOverscroll, song.videoId)) {
+                                        Box(modifier = Modifier.elasticListOverscrollItem(sheetListOverscroll, "sheet_song_${song.videoId}")) {
                                             CompactSongRow(
                                                 song = song,
                                                 isCurrent = isCurrent,
@@ -1084,11 +1121,11 @@ fun SharedArtistProfileContent(
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                                     contentPadding = PaddingValues(bottom = 24.dp)
                                 ) {
-                                    gridItems(uniqueItems, key = { it.videoId }) { release ->
+                                    gridItems(uniqueItems, key = { "sheet_release_${it.videoId}" }) { release ->
                                         MediaShelfCard(
                                             item = release,
                                             modifier = Modifier
-                                                .elasticGridOverscrollItem(sheetGridOverscroll, release.videoId)
+                                                .elasticGridOverscrollItem(sheetGridOverscroll, "sheet_release_${release.videoId}")
                                                 .fillMaxWidth(),
                                             onClick = {
                                                 showAllSection = null

@@ -8,13 +8,22 @@ import com.varun.obsidian.core.music.SearchResult
 import com.varun.obsidian.core.playback.PlaybackController
 import com.varun.obsidian.core.playback.QueueSourceType
 import dagger.hilt.android.lifecycle.HiltViewModel
+import com.varun.obsidian.core.data.repository.CollectionDownloadStatus
+import com.varun.obsidian.core.data.repository.DownloadRepository
 import com.varun.obsidian.core.data.repository.PlaylistRepository
+import com.varun.obsidian.core.data.repository.computeCollectionDownloadStatus
+import com.varun.obsidian.core.data.repository.findCollectionDownloadFolder
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -30,7 +39,8 @@ sealed class CategoryUiState {
     ) : CategoryUiState()
     data class CategorySuccess(
         val title: String,
-        val results: List<SearchResult>
+        val results: List<SearchResult>,
+        val sourceId: String? = null
     ) : CategoryUiState()
     data class ArtistSuccess(
         val artistName: String,
@@ -39,7 +49,8 @@ sealed class CategoryUiState {
         val latestRelease: SearchResult? = null,
         val albums: List<SearchResult> = emptyList(),
         val isFavorite: Boolean = false,
-        val playlistId: Long? = null
+        val playlistId: Long? = null,
+        val sourceId: String? = null
     ) : CategoryUiState()
     data class Error(val message: String) : CategoryUiState()
 }
@@ -48,12 +59,39 @@ sealed class CategoryUiState {
 class CategoryViewModel @Inject constructor(
     private val musicService: MusicService,
     private val playlistRepository: PlaylistRepository,
-    private val playbackController: PlaybackController
+    private val playbackController: PlaybackController,
+    private val downloadRepository: DownloadRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow<CategoryUiState>(CategoryUiState.Loading)
     val uiState: StateFlow<CategoryUiState> = _uiState.asStateFlow()
     val playbackState = playbackController.playbackState
+
+    val collectionDownloadState: StateFlow<CollectionDownloadStatus> = combine(
+        _uiState,
+        downloadRepository.getDownloadFolders(),
+        downloadRepository.getAllDownloads(),
+    ) { state, folders, downloads ->
+        val title = when (state) {
+            is CategoryUiState.CategorySuccess -> state.title
+            is CategoryUiState.ArtistSuccess -> state.artistName
+            else -> ""
+        }
+        val tracks = when (state) {
+            is CategoryUiState.CategorySuccess -> state.results
+            is CategoryUiState.ArtistSuccess -> state.results
+            else -> emptyList()
+        }.map(::remotePlaylistTrackEntity)
+        val sourceId = when (state) {
+            is CategoryUiState.CategorySuccess -> state.sourceId
+            is CategoryUiState.ArtistSuccess -> state.sourceId
+                ?: "artist:name:${state.artistName.trim().lowercase()}"
+            else -> null
+        }
+        val folder = findCollectionDownloadFolder(folders, sourceId, title)
+        computeCollectionDownloadStatus(tracks, downloads, folder)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CollectionDownloadStatus())
 
     companion object {
         private val NON_MUSIC_KEYWORDS = listOf(
@@ -182,7 +220,8 @@ class CategoryViewModel @Inject constructor(
                 if (validMusicTracks.isNotEmpty()) {
                     _uiState.value = CategoryUiState.CategorySuccess(
                         title = cleanName,
-                        results = validMusicTracks
+                        results = validMusicTracks,
+                        sourceId = "chart:${cleanName.lowercase()}"
                     )
                 } else {
                     // Fallback search
@@ -191,7 +230,8 @@ class CategoryViewModel @Inject constructor(
                     if (fallbackTracks.isNotEmpty()) {
                         _uiState.value = CategoryUiState.CategorySuccess(
                             title = cleanName,
-                            results = fallbackTracks
+                            results = fallbackTracks,
+                            sourceId = "chart:${cleanName.lowercase()}"
                         )
                     } else {
                         _uiState.value = CategoryUiState.Error("No tracks found for $cleanName")
@@ -201,6 +241,46 @@ class CategoryViewModel @Inject constructor(
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 _uiState.value = CategoryUiState.Error(e.message ?: "Failed to load $name")
             }
+        }
+    }
+
+    fun downloadChart(onMessage: (String) -> Unit) {
+        val state = _uiState.value as? CategoryUiState.CategorySuccess
+        if (state == null) {
+            onMessage("Chart is still loading. Try again when it finishes.")
+            return
+        }
+        if (state.results.isEmpty()) {
+            onMessage("No songs to download in '${state.title.ifBlank { "Chart" }}'.")
+            return
+        }
+        viewModelScope.launch {
+            downloadRepository.enqueueBatchFolderDownload(
+                playlistName = state.title.ifBlank { "Chart" },
+                tracks = state.results.map(::remotePlaylistTrackEntity),
+                onMessage = onMessage,
+                sourceId = state.sourceId
+            )
+        }
+    }
+
+    fun downloadArtist(onMessage: (String) -> Unit) {
+        val state = _uiState.value as? CategoryUiState.ArtistSuccess
+        if (state == null) {
+            onMessage("Artist is still loading. Try again when it finishes.")
+            return
+        }
+        if (state.results.isEmpty()) {
+            onMessage("No songs to download in '${state.artistName.ifBlank { "Artist" }}'.")
+            return
+        }
+        viewModelScope.launch {
+            downloadRepository.enqueueBatchFolderDownload(
+                playlistName = state.artistName.ifBlank { "Artist" },
+                tracks = state.results.map(::remotePlaylistTrackEntity),
+                onMessage = onMessage,
+                sourceId = state.sourceId ?: "artist:name:${state.artistName.trim().lowercase()}",
+            )
         }
     }
 

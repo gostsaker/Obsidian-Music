@@ -9,6 +9,7 @@ import com.varun.obsidian.core.ui.backdropSource
 import com.varun.obsidian.core.components.detailBackGlass
 import com.varun.obsidian.core.components.detailBackGlassSource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.varun.obsidian.core.components.CollectionDownloadButton
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -88,6 +89,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
 import androidx.compose.ui.platform.LocalContext
 import com.varun.obsidian.core.utils.ArtworkUtils
+import com.varun.obsidian.core.utils.keyedTracks
 import com.varun.obsidian.core.data.local.PlaylistTrackEntity
 import com.varun.obsidian.core.music.SearchResult
 import com.varun.obsidian.core.components.TrackActionRow
@@ -141,6 +143,7 @@ fun PlaylistScreen(
     val playlist by viewModel.playlist.collectAsStateWithLifecycle()
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle(initialValue = emptyList())
+    val downloadStatus by viewModel.collectionDownloadState.collectAsStateWithLifecycle()
     val recommendations by viewModel.recommendations.collectAsStateWithLifecycle()
     val isRecommendationsLoading by viewModel.isRecommendationsLoading.collectAsStateWithLifecycle()
     val addedRecommendationIds by viewModel.addedRecommendationIds.collectAsStateWithLifecycle()
@@ -222,6 +225,12 @@ fun PlaylistScreen(
         downloads.asSequence()
             .filter { it.status == "PENDING" || it.status == "DOWNLOADING" }
             .mapTo(HashSet()) { it.videoId }
+    }
+    val keyedRecommendations = remember(recommendations) {
+        keyedTracks(recommendations) { it.videoId }
+    }
+    val trackVideoIds = remember(tracks) {
+        tracks.mapTo(HashSet()) { it.videoId }
     }
     val hasActiveFolderDownload = remember(playlist?.isDownloadFolder, playlist?.syncState, activeDownloadVideoIds) {
         playlist?.isDownloadFolder == true &&
@@ -611,58 +620,27 @@ fun PlaylistScreen(
                         }
                     }
 
-                    // Smart Delta Download Circle Button (Library triggers cleanly via Toast; live progress UI stays in Downloads)
-                    val isDownloadFolder = playlist?.isDownloadFolder == true
-                    val showDownloadIndicators = shouldShowDownloadTrackIndicators(isDownloadFolder)
-                    val completedVideoIds = remember(downloads) {
-                        downloads.filter { it.status == "COMPLETED" }.map { it.videoId }.toSet()
-                    }
-                    val missingTracks = remember(tracks, completedVideoIds) {
-                        tracks.filter { it.videoId !in completedVideoIds }
-                    }
-                    val isFullyDownloaded = tracks.isNotEmpty() && missingTracks.isEmpty()
-                    val isAnyDownloading = remember(downloads, tracks, showDownloadIndicators) {
-                        showDownloadIndicators &&
-                            tracks.any { t -> downloads.any { d -> d.videoId == t.videoId && (d.status == "DOWNLOADING" || d.status == "PENDING") } }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(circleSize)
-                            .clip(CircleShape)
-                            .background(ObsidianChrome.detailInk.copy(alpha = 0.14f))
-                            .pressableScale(hapticsEnabled = false)
-                            .tapHapticClickable {
-                                if (isFullyDownloaded) {
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        "All ${tracks.size} songs are already downloaded offline!",
-                                        android.widget.Toast.LENGTH_SHORT
-                                    ).show()
-                                } else {
-                                    viewModel.startBatchDownload { msg ->
-                                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
-                                    }
+                    // Shared collection download action with determinate progress and checkmark.
+                    CollectionDownloadButton(
+                        status = downloadStatus,
+                        enabled = true,
+                        onClick = {
+                            if (downloadStatus.isDownloaded) {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "All ${tracks.size} songs are already downloaded offline!",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                viewModel.startBatchDownload { msg ->
+                                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
                                 }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (isAnyDownloading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = MaterialTheme.colorScheme.primary,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            val showCheck = showDownloadIndicators && isFullyDownloaded
-                            Icon(
-                                imageVector = if (showCheck) Icons.Rounded.Check else Icons.Rounded.FileDownload,
-                                contentDescription = if (showCheck) "All Downloaded" else "Download Playlist",
-                                tint = if (showCheck) MaterialTheme.colorScheme.primary else ObsidianChrome.detailInk,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
+                            }
+                        },
+                        size = circleSize,
+                        iconSize = 22.dp,
+                        contentDescription = "Download Playlist",
+                    )
                 }
             }
         }
@@ -834,8 +812,9 @@ fun PlaylistScreen(
 
         // Track List (filtered by the playlist-scoped search when active)
         val showDownloadIndicators = shouldShowDownloadTrackIndicators(playlist?.isDownloadFolder == true)
-        itemsIndexed(filteredTracks, key = { index, track -> "${track.id}_$index" }) { index, track ->
-            val download = downloads.find { it.videoId == track.videoId }
+        val downloadsByVideoId = remember(downloads) { downloads.associateBy { it.videoId } }
+        itemsIndexed(filteredTracks, key = { _, track -> "track_${track.id}" }) { index, track ->
+            val download = downloadsByVideoId[track.videoId]
             val searchResult = remember(track) {
                 SearchResult(
                     videoId = track.videoId,
@@ -844,7 +823,7 @@ fun PlaylistScreen(
                     thumbnailUrl = track.thumbnailUrl
                 )
             }
-            Box(modifier = Modifier.elasticListOverscrollItem(listOverscroll, "${track.id}_$index")) {
+            Box(modifier = Modifier.elasticListOverscrollItem(listOverscroll, "track_${track.id}")) {
                 SwipeToQueueContainer(
                     enabled = !isSelectionModeActive,
                     onSwipeToQueue = { trackActionViewModel.addToQueue(searchResult) },
@@ -917,13 +896,17 @@ fun PlaylistScreen(
                 }
             }
 
-            if (recommendations.isNotEmpty()) {
-                itemsIndexed(recommendations, key = { index, recTrack -> "rec_${recTrack.videoId}_$index" }) { index, recTrack ->
+            if (keyedRecommendations.isNotEmpty()) {
+                itemsIndexed(
+                    keyedRecommendations,
+                    key = { _, keyed -> "rec_${keyed.key}" }
+                ) { _, keyed ->
+                    val recTrack = keyed.item
                     val isAdded = addedRecommendationIds.contains(recTrack.videoId) ||
-                            tracks.any { it.videoId == recTrack.videoId }
+                            recTrack.videoId in trackVideoIds
                     RecommendedTrackRow(
                         modifier = Modifier
-                            .elasticListOverscrollItem(listOverscroll, "rec_${recTrack.videoId}_$index")
+                            .elasticListOverscrollItem(listOverscroll, "rec_${keyed.key}")
                             .animateItem(),
                         track = recTrack,
                         isAdded = isAdded,

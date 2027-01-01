@@ -13,7 +13,11 @@ import com.varun.obsidian.core.data.repository.recommendationTrack
 import com.varun.obsidian.core.data.repository.AudioStreamRepository
 import com.varun.obsidian.core.music.MusicService
 import com.varun.obsidian.core.music.SearchResult
+import com.varun.obsidian.core.data.repository.CollectionDownloadStatus
 import com.varun.obsidian.core.data.repository.DownloadRepository
+import com.varun.obsidian.core.data.repository.computeCollectionDownloadStatus
+import com.varun.obsidian.core.data.repository.downloadSourceIdForPlaylist
+import com.varun.obsidian.core.data.repository.findCollectionDownloadFolder
 import com.varun.obsidian.core.download.DownloadManager
 import com.varun.obsidian.core.playback.PlaybackController
 import com.varun.obsidian.core.playback.QueueSourceType
@@ -21,11 +25,16 @@ import com.varun.obsidian.core.utils.ObsidianLog
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -33,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import javax.inject.Inject
 
 @HiltViewModel
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class PlaylistViewModel @Inject constructor(
     private val playlistRepository: PlaylistRepository,
     private val downloadRepository: DownloadRepository,
@@ -57,6 +67,29 @@ class PlaylistViewModel @Inject constructor(
     val downloads: Flow<List<DownloadEntity>> =
         if (playlistId == -1L) flowOf(emptyList())
         else downloadRepository.getDownloadsForFolder(playlistId)
+
+    val collectionDownloadState: StateFlow<CollectionDownloadStatus> = combine(
+        _playlist,
+        _tracks,
+        downloadRepository.getDownloadFolders(),
+    ) { playlist, tracks, folders -> Triple(playlist, tracks, folders) }
+        .flatMapLatest { (playlist, tracks, folders) ->
+            val title = if (playlist?.isLikedSongs == true) "Liked Songs" else playlist?.name.orEmpty()
+            val sourceId = playlist?.let(::downloadSourceIdForPlaylist)
+            val folder = findCollectionDownloadFolder(folders, sourceId, title)
+            val folderIdToRead = folder?.id
+                ?: playlistId.takeIf { playlist?.isDownloadFolder == true }
+                ?: -1L
+            if (folderIdToRead <= 0L) {
+                flowOf(computeCollectionDownloadStatus(tracks, emptyList(), folder))
+            } else {
+                downloadRepository.getDownloadsForFolder(folderIdToRead).map { scopedDownloads ->
+                    computeCollectionDownloadStatus(tracks, scopedDownloads, folder)
+                }
+            }
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CollectionDownloadStatus())
 
     private val _recommendations = MutableStateFlow<List<SearchResult>>(emptyList())
     val recommendations: StateFlow<List<SearchResult>> = _recommendations.asStateFlow()
@@ -410,7 +443,8 @@ class PlaylistViewModel @Inject constructor(
             downloadRepository.enqueueBatchFolderDownload(
                 playlistName = currentPlaylist.name,
                 tracks = _tracks.value,
-                onMessage = onMessage
+                onMessage = onMessage,
+                sourceId = downloadSourceIdForPlaylist(currentPlaylist)
             )
         }
     }

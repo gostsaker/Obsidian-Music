@@ -99,6 +99,7 @@ import com.varun.obsidian.core.components.rememberElasticListOverscroll
 import com.varun.obsidian.core.data.local.DownloadEntity
 import com.varun.obsidian.core.data.local.DownloadState
 import com.varun.obsidian.core.data.local.PlaylistEntity
+import com.varun.obsidian.core.data.repository.CollectionDownloadStatus
 import com.varun.obsidian.core.music.LocalFolderItem
 import com.varun.obsidian.core.utils.ArtworkUtils
 import com.varun.obsidian.core.utils.animatedStatusBarsPadding
@@ -301,8 +302,8 @@ private fun LibraryScreenContent(
                                         }
                                     }
                                 }
-                                itemsIndexed(currentList, key = { index, playlist -> "${playlist.id}_$index" }) { index, playlist ->
-                                    Box(modifier = Modifier.elasticListOverscrollItem(downloadsOverscroll, "${playlist.id}_$index")) {
+                                itemsIndexed(currentList, key = { _, playlist -> "download_folder_${playlist.id}" }) { _, playlist ->
+                                    Box(modifier = Modifier.elasticListOverscrollItem(downloadsOverscroll, "download_folder_${playlist.id}")) {
                                         PlaylistListItem(
                                             playlist = playlist,
                                             onClick = { onNavigateToPlaylist(playlist.id) },
@@ -390,6 +391,8 @@ private fun LibraryScreenContent(
                                             val colPlaylists = columns[colIdx]
                                             Column(modifier = Modifier.width(columnWidth)) {
                                                 colPlaylists.forEach { playlist ->
+                                                    val downloadStatus = uiState.collectionDownloadStatuses[playlist.id]
+                                                        ?: CollectionDownloadStatus()
                                                     if (playlist.isLikedSongs) {
                                                         CompactPlaylistRow(
                                                             modifier = Modifier.fillMaxWidth(),
@@ -399,7 +402,13 @@ private fun LibraryScreenContent(
                                                             coverArtUrl = null,
                                                             customCoverUri = null,
                                                             isSyncing = false,
-                                                            onClick = onNavigateToLikedSongs
+                                                            downloadStatus = downloadStatus,
+                                                            onClick = onNavigateToLikedSongs,
+                                                            onDownloadClick = {
+                                                                viewModel.downloadOnlinePlaylist(playlist.id) { msg ->
+                                                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                                }
+                                                            }
                                                         )
                                                     } else {
                                                         CompactPlaylistRow(
@@ -415,6 +424,7 @@ private fun LibraryScreenContent(
                                                             isSyncing = playlist.syncState == "SYNCING",
                                                             syncProgress = playlist.syncProgress,
                                                             syncTotal = playlist.syncTotal,
+                                                            downloadStatus = downloadStatus,
                                                             onClick = { onNavigateToPlaylist(playlist.id) },
                                                             onEditClick = { dialogState.playlistToEdit = playlist },
                                                             onRenameClick = {
@@ -1812,6 +1822,7 @@ private fun CompactPlaylistRow(
     isSyncing: Boolean = false,
     syncProgress: Int = 0,
     syncTotal: Int = 0,
+    downloadStatus: CollectionDownloadStatus = CollectionDownloadStatus(),
     onClick: () -> Unit,
     onEditClick: (() -> Unit)? = null,
     onRenameClick: (() -> Unit)? = null,
@@ -1899,10 +1910,38 @@ private fun CompactPlaylistRow(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
+                when {
+                    downloadStatus.isDownloading -> {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        if (downloadStatus.progress > 0f) {
+                            CircularProgressIndicator(
+                                progress = { downloadStatus.progress.coerceIn(0f, 1f) },
+                                modifier = Modifier.size(12.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                strokeWidth = 1.5.dp,
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                strokeWidth = 1.5.dp,
+                            )
+                        }
+                    }
+                    downloadStatus.isDownloaded -> {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "All songs downloaded",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
             }
         }
 
-        if (!isLikedSongs && (onEditClick != null || onDeleteClick != null || onDownloadClick != null)) {
+        if (onEditClick != null || onDeleteClick != null || onDownloadClick != null) {
             Box {
                 IconButton(
                     onClick = { showMenu = true },
@@ -1921,13 +1960,48 @@ private fun CompactPlaylistRow(
                     containerColor = ObsidianChrome.neutral(Color(0xFF1E2028), MaterialTheme.obsidian.bgSurfaceElevated)
                 ) {
                     if (onDownloadClick != null) {
+                        val downloadEnabled = !downloadStatus.isDownloading && !downloadStatus.isDownloaded
+                        val downloadLabel = when {
+                            downloadStatus.isDownloading && downloadStatus.totalTracks > 0 ->
+                                "Downloading ${downloadStatus.completedTracks}/${downloadStatus.totalTracks}"
+                            downloadStatus.isDownloading -> "Downloading..."
+                            downloadStatus.isDownloaded -> "All downloaded"
+                            else -> "Download"
+                        }
                         DropdownMenuItem(
-                            text = { Text("Download", color = ObsidianChrome.neutral(Color.White, MaterialTheme.obsidian.textPrimary)) },
-                            onClick = {
-                                showMenu = false
-                                onDownloadClick()
+                            text = {
+                                Text(
+                                    text = downloadLabel,
+                                    color = if (downloadEnabled) ObsidianChrome.neutral(Color.White, MaterialTheme.obsidian.textPrimary)
+                                    else MaterialTheme.obsidian.textSecondary,
+                                )
                             },
-                            leadingIcon = { Icon(Icons.Rounded.FileDownload, contentDescription = null, tint = ObsidianChrome.neutral(Color.White, MaterialTheme.obsidian.textPrimary)) }
+                            onClick = {
+                                if (downloadEnabled) {
+                                    showMenu = false
+                                    onDownloadClick()
+                                }
+                            },
+                            enabled = downloadEnabled,
+                            leadingIcon = {
+                                when {
+                                    downloadStatus.isDownloading -> CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        strokeWidth = 1.8.dp,
+                                    )
+                                    downloadStatus.isDownloaded -> Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                    else -> Icon(
+                                        imageVector = Icons.Rounded.FileDownload,
+                                        contentDescription = null,
+                                        tint = ObsidianChrome.neutral(Color.White, MaterialTheme.obsidian.textPrimary),
+                                    )
+                                }
+                            }
                         )
                     }
                     if (onEditClick != null) {

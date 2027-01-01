@@ -19,8 +19,15 @@ import com.varun.obsidian.core.playback.PlaybackController
 import com.varun.obsidian.core.playback.QueueSourceType
 import androidx.media3.common.MediaItem
 
+import com.varun.obsidian.core.data.repository.CollectionDownloadStatus
 import com.varun.obsidian.core.data.repository.DownloadRepository
+import com.varun.obsidian.core.data.repository.computeCollectionDownloadStatus
+import com.varun.obsidian.core.data.repository.findCollectionDownloadFolder
 import com.varun.obsidian.core.download.DownloadManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.combine
 
 @HiltViewModel
 class LikedSongsViewModel @Inject constructor(
@@ -36,6 +43,16 @@ class LikedSongsViewModel @Inject constructor(
 
     val downloads: StateFlow<List<com.varun.obsidian.core.data.local.DownloadEntity>> = downloadRepository.getAllDownloads()
         .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Lazily, emptyList())
+
+    val collectionDownloadState: StateFlow<CollectionDownloadStatus> = combine(
+        _likedTracks,
+        downloadRepository.getDownloadFolders(),
+        downloadRepository.getAllDownloads(),
+    ) { tracks, folders, downloads ->
+        val folder = findCollectionDownloadFolder(folders, "liked_songs", "Liked Songs")
+        computeCollectionDownloadStatus(tracks, downloads, folder)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CollectionDownloadStatus())
 
     init {
         viewModelScope.launch {
@@ -108,7 +125,8 @@ class LikedSongsViewModel @Inject constructor(
             downloadRepository.enqueueBatchFolderDownload(
                 playlistName = "Liked Songs",
                 tracks = _likedTracks.value,
-                onMessage = onMessage
+                onMessage = onMessage,
+                sourceId = "liked_songs"
             )
         }
     }

@@ -10,12 +10,20 @@ import com.varun.obsidian.core.playback.PlaybackController
 import com.varun.obsidian.core.playback.QueueSourceType
 import dagger.hilt.android.lifecycle.HiltViewModel
 import com.varun.obsidian.core.data.local.PlaylistTrackEntity
+import com.varun.obsidian.core.data.repository.CollectionDownloadStatus
 import com.varun.obsidian.core.data.repository.DownloadRepository
 import com.varun.obsidian.core.data.repository.PlaylistRepository
+import com.varun.obsidian.core.data.repository.computeCollectionDownloadStatus
+import com.varun.obsidian.core.data.repository.findCollectionDownloadFolder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import javax.inject.Inject
@@ -39,7 +47,8 @@ sealed class FolderUiState {
         val isFavorite: Boolean = false,
         val playlistId: Long? = null,
         val isLoadingMore: Boolean = false,
-        val continuationIncomplete: Boolean = false
+        val continuationIncomplete: Boolean = false,
+        val collectionSourceId: String? = null
     ) : FolderUiState()
     data class Error(val message: String) : FolderUiState()
 }
@@ -55,6 +64,20 @@ class FolderViewModel @Inject constructor(
     private val _uiState = MutableStateFlow<FolderUiState>(FolderUiState.Loading)
     val uiState: StateFlow<FolderUiState> = _uiState.asStateFlow()
     val playbackState: StateFlow<com.varun.obsidian.core.playback.PlaybackState> = playbackController.playbackState
+
+    /** Header progress/checkmark state shared by album and remote-playlist download actions. */
+    val collectionDownloadState: StateFlow<CollectionDownloadStatus> = combine(
+        _uiState,
+        downloadRepository.getDownloadFolders(),
+        downloadRepository.getAllDownloads(),
+    ) { state, folders, downloads ->
+        val success = state as? FolderUiState.Success
+        val title = success?.title.orEmpty()
+        val tracks = success?.tracks?.map(::remotePlaylistTrackEntity).orEmpty()
+        val folder = findCollectionDownloadFolder(folders, success?.collectionSourceId, title)
+        computeCollectionDownloadStatus(tracks, downloads, folder)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CollectionDownloadStatus())
 
     /** Source identity of the loaded folder, authored at load time and used for playback context. */
     private var sourceType: QueueSourceType = QueueSourceType.REMOTE_PLAYLIST
@@ -142,7 +165,8 @@ class FolderViewModel @Inject constructor(
                             latestRelease = null,
                             albums = artistAlbums,
                             isFavorite = false,
-                            playlistId = null
+                            playlistId = null,
+                            collectionSourceId = "artist:name:${cleanName.lowercase()}"
                         )
                     } else {
                         _uiState.value = FolderUiState.Error("Artist not found")
@@ -197,6 +221,12 @@ class FolderViewModel @Inject constructor(
             _uiState.value = previous?.copy(isLoadingMore = true, continuationIncomplete = false) ?: FolderUiState.Loading
             // Author the playback context identity at LOAD time: artist pages and remote
             // playlists are distinct bounded sources.
+            val collectionSourceKey = when (type) {
+                "album" -> "album:$browseId"
+                "playlist" -> "playlist:${browseId.removePrefix("VL")}"
+                "artist" -> "artist:$browseId"
+                else -> "$type:$browseId"
+            }
             if (type == "artist") {
                 sourceType = QueueSourceType.ARTIST
                 sourceId = browseId
@@ -252,7 +282,8 @@ class FolderViewModel @Inject constructor(
                         monthlyListenerCount = folderDetails?.monthlyListenerCount,
                         viewsText = folderDetails?.viewsText,
                         isFavorite = existingPlaylist != null,
-                        playlistId = existingPlaylist?.id
+                        playlistId = existingPlaylist?.id,
+                        collectionSourceId = collectionSourceKey
                     )
 
                     // Fetch animated cover poster asynchronously so it doesn't block the UI loading!
@@ -279,6 +310,7 @@ class FolderViewModel @Inject constructor(
                         tracks = details.tracks,
                         description = details.description,
                         isLoadingMore = stillLoading,
+                        collectionSourceId = collectionSourceKey,
                     )
                     val details = musicService.getFolder(browseId) { _, partial ->
                         if (request != folderRequest) return@getFolder
@@ -304,26 +336,37 @@ class FolderViewModel @Inject constructor(
         }
     }
 
-    fun downloadRemotePlaylist(onMessage: (String) -> Unit) {
-        val blocked = remotePlaylistDownloadBlockReason(_uiState.value as? FolderUiState.Success)
+    /** Shared collection download entry point for albums and remote playlists. */
+    fun downloadCollection(kindLabel: String = "Playlist", onMessage: (String) -> Unit) {
+        val blocked = collectionDownloadBlockReason(_uiState.value as? FolderUiState.Success, kindLabel)
         if (blocked != null) {
             onMessage(blocked)
             return
         }
         viewModelScope.launch {
             val state = _uiState.value as? FolderUiState.Success
-            val reason = remotePlaylistDownloadBlockReason(state)
+            val reason = collectionDownloadBlockReason(state, kindLabel)
             if (reason != null || state == null) {
-                onMessage(reason ?: "Playlist is still loading. Try again when it finishes.")
+                onMessage(reason ?: "$kindLabel is still loading. Try again when it finishes.")
                 return@launch
             }
             downloadRepository.enqueueBatchFolderDownload(
-                playlistName = state.title.ifBlank { "Playlist" },
+                playlistName = state.title.ifBlank { kindLabel },
                 tracks = state.tracks.map(::remotePlaylistTrackEntity),
-                onMessage = onMessage
+                onMessage = onMessage,
+                sourceId = state.collectionSourceId
             )
         }
     }
+
+    fun downloadRemotePlaylist(onMessage: (String) -> Unit) =
+        downloadCollection(kindLabel = "Playlist", onMessage = onMessage)
+
+    fun downloadAlbum(onMessage: (String) -> Unit) =
+        downloadCollection(kindLabel = "Album", onMessage = onMessage)
+
+    fun downloadArtist(onMessage: (String) -> Unit) =
+        downloadCollection(kindLabel = "Artist", onMessage = onMessage)
 
     fun playTrack(
         track: SearchResult,
@@ -438,14 +481,21 @@ internal fun finishRemotePlaylist(previous: FolderUiState.Success?, complete: Fo
 internal fun canPlayPartialRemoteRow(sourceType: QueueSourceType, selectedRow: Boolean, snapshotContainsTrack: Boolean): Boolean =
     sourceType == QueueSourceType.REMOTE_PLAYLIST && selectedRow && snapshotContainsTrack
 
-/** Remote playlists can only be downloaded once every page has finished loading. */
-internal fun remotePlaylistDownloadBlockReason(state: FolderUiState.Success?): String? = when {
-    state == null -> "Playlist is still loading. Try again when it finishes."
-    state.isLoadingMore -> "Playlist is still loading. Try again when all tracks are loaded."
-    state.continuationIncomplete -> "Playlist is incomplete. Retry loading before downloading."
-    state.tracks.isEmpty() -> "No songs to download in '${state.title.ifBlank { "Playlist" }}'."
+/** Collections can only be downloaded once every page has finished loading. */
+internal fun collectionDownloadBlockReason(
+    state: FolderUiState.Success?,
+    kindLabel: String = "Playlist",
+): String? = when {
+    state == null -> "$kindLabel is still loading. Try again when it finishes."
+    state.isLoadingMore -> "$kindLabel is still loading. Try again when all tracks are loaded."
+    state.continuationIncomplete -> "$kindLabel is incomplete. Retry loading before downloading."
+    state.tracks.isEmpty() -> "No songs to download in '${state.title.ifBlank { kindLabel }}'."
     else -> null
 }
+
+/** Remote playlists can only be downloaded once every page has finished loading. */
+internal fun remotePlaylistDownloadBlockReason(state: FolderUiState.Success?): String? =
+    collectionDownloadBlockReason(state, "Playlist")
 
 internal fun remotePlaylistTrackEntity(track: SearchResult): PlaylistTrackEntity = PlaylistTrackEntity(
     playlistId = 0L,

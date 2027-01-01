@@ -27,6 +27,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.varun.obsidian.features.category.FolderUiState
 import com.varun.obsidian.features.category.FolderViewModel
+import kotlinx.coroutines.launch
 
 @Composable
 fun ArtistScreen(
@@ -37,7 +38,9 @@ fun ArtistScreen(
     val viewModel: FolderViewModel = hiltViewModel()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+    val downloadStatus by viewModel.collectionDownloadState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     com.varun.obsidian.core.utils.RobustImmersiveMode(enabled = true)
 
@@ -93,7 +96,16 @@ fun ArtistScreen(
                             startTrack?.let { track ->
                                 viewModel.playTrack(track, state.tracks, shuffle = true)
                             }
-                        }
+                        },
+                        onDownloadClick = {
+                            viewModel.downloadArtist { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            }
+                        },
+                        downloadEnabled = state.tracks.isNotEmpty() &&
+                            !state.isLoadingMore &&
+                            !state.continuationIncomplete,
+                        downloadState = downloadStatus
                     )
                 }
             }

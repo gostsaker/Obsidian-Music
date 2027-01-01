@@ -10,6 +10,7 @@ import com.varun.obsidian.theme.ObsidianLayout
 import com.varun.obsidian.theme.ObsidianChrome
 import com.varun.obsidian.theme.ReportLightDetailTint
 import com.varun.obsidian.core.ui.backdropSource
+import com.varun.obsidian.core.utils.keyedTracks
 import com.varun.obsidian.core.components.detailBackGlass
 import com.varun.obsidian.core.components.detailBackGlassSource
 import android.os.Build
@@ -101,6 +102,7 @@ fun CategoryScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+    val downloadStatus by viewModel.collectionDownloadState.collectAsStateWithLifecycle()
     val currentTrackId = playbackState.currentMediaItem?.mediaId
     val isPlaybackPlaying = playbackState.isPlaying
     val scope = rememberCoroutineScope()
@@ -201,7 +203,14 @@ fun CategoryScreen(
                                     }
                                 )
                             }
-                        }
+                        },
+                        onDownloadClick = {
+                            viewModel.downloadArtist { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            }
+                        },
+                        downloadEnabled = state.results.isNotEmpty(),
+                        downloadState = downloadStatus,
                     )
                 }
 
@@ -314,7 +323,14 @@ fun CategoryScreen(
                                 )
                             }
                         },
-                        onArtistClick = onArtistNavigate
+                        onArtistClick = onArtistNavigate,
+                        downloadEnabled = state.results.isNotEmpty(),
+                        downloadState = downloadStatus,
+                        onDownloadClick = {
+                            viewModel.downloadChart { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            }
+                        }
                     )
                 }
             }
@@ -334,7 +350,11 @@ private fun StandardCategoryContent(
     onTrackClick: (SearchResult) -> Unit,
     onPlayAllClick: (List<SearchResult>) -> Unit = {},
     onShuffleClick: (List<SearchResult>) -> Unit = {},
-    onArtistClick: ((String) -> Unit)? = null
+    onArtistClick: ((String) -> Unit)? = null,
+    downloadEnabled: Boolean = true,
+    downloadState: com.varun.obsidian.core.data.repository.CollectionDownloadStatus =
+        com.varun.obsidian.core.data.repository.CollectionDownloadStatus(),
+    onDownloadClick: (() -> Unit)? = null
 ) {
     var dominantColor by remember { mutableStateOf(Color(0xFF121212)) }
     val palette = albumArtworkPalette(dominantColor)
@@ -345,12 +365,14 @@ private fun StandardCategoryContent(
     var query by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
-    val filteredTracks = remember(results, query) {
-        if (query.isBlank()) results
-        else results.filter {
-            it.title.contains(query, ignoreCase = true) || it.uploader.contains(query, ignoreCase = true)
+    val keyedFilteredTracks = remember(results, query) {
+        val keyed = keyedTracks(results) { it.videoId }
+        if (query.isBlank()) keyed
+        else keyed.filter {
+            it.item.title.contains(query, ignoreCase = true) || it.item.uploader.contains(query, ignoreCase = true)
         }
     }
+    val filteredTracks = remember(keyedFilteredTracks) { keyedFilteredTracks.map { it.item } }
 
     val metaLine = remember(results.size) {
         if (results.size == 1) "Chart • 1 track" else "Chart • ${results.size} tracks"
@@ -404,7 +426,10 @@ private fun StandardCategoryContent(
                             searching = !searching
                             if (!searching) query = ""
                         },
-                        onArtistClick = onArtistClick
+                        onArtistClick = onArtistClick,
+                        onDownload = onDownloadClick,
+                        downloadEnabled = downloadEnabled,
+                        downloadState = downloadState
                     )
                 }
 
@@ -422,8 +447,9 @@ private fun StandardCategoryContent(
                     }
                 }
 
-                itemsIndexed(filteredTracks, key = { index, item -> "${item.videoId}_$index" }) { index, result ->
-                    Column(modifier = Modifier.elasticListOverscrollItem(listOverscroll, "${result.videoId}_$index")) {
+                itemsIndexed(keyedFilteredTracks, key = { _, keyed -> "category_${keyed.key}" }) { index, keyed ->
+                    val result = keyed.item
+                    Column(modifier = Modifier.elasticListOverscrollItem(listOverscroll, "category_${keyed.key}")) {
                         CategoryTrackItem(
                             index = index + 1,
                             result = result,
@@ -433,7 +459,7 @@ private fun StandardCategoryContent(
                             isPlaying = isPlaying,
                             onClick = { onTrackClick(result) }
                         )
-                        if (index < filteredTracks.lastIndex) {
+                        if (index < keyedFilteredTracks.lastIndex) {
                             HorizontalDivider(
                                 modifier = Modifier.padding(start = 116.dp, end = 20.dp),
                                 thickness = 0.5.dp,
@@ -694,11 +720,18 @@ private fun CategoryShelvesContent(
                                     color = ObsidianChrome.detailInk,
                                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                                 )
+                                val keyedShelfItems = remember(shelf.items) {
+                                    keyedTracks(shelf.items) { it.videoId }
+                                }
                                 LazyRow(
                                     contentPadding = PaddingValues(horizontal = ObsidianLayout.inset),
                                     horizontalArrangement = Arrangement.spacedBy(CATEGORY_SHELF_GAP)
                                 ) {
-                                    itemsIndexed(shelf.items, key = { index, item -> "${shelf.title}_${item.videoId}_$index" }) { index, item ->
+                                    itemsIndexed(
+                                        keyedShelfItems,
+                                        key = { _, keyed -> "shelf_${keyed.key}" }
+                                    ) { _, keyed ->
+                                        val item = keyed.item
                                         CategoryShelfCard(
                                             item = item,
                                             isLoading = item.videoId == loadingTrackId,
@@ -750,6 +783,7 @@ private fun CategoryShelfCard(
     isLoading: Boolean,
     onClick: () -> Unit
 ) {
+    val context = LocalContext.current
     Column(
         modifier = Modifier
             .width(CATEGORY_SHELF_ART)
@@ -763,7 +797,9 @@ private fun CategoryShelfCard(
                 .background(ObsidianChrome.detailInk.copy(alpha = 0.05f))
         ) {
             AsyncImage(
-                model = item.thumbnailUrl,
+                model = remember(item.thumbnailUrl) {
+                    ArtworkUtils.buildFastThumbnailModel(context, item.thumbnailUrl, 240)
+                },
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

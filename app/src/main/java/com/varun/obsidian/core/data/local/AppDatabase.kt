@@ -20,7 +20,7 @@ import androidx.room.RoomDatabase
         com.varun.obsidian.features.home.data.local.model.HomeShelfEntity::class,
         com.varun.obsidian.features.home.data.local.model.HomeTrackEntity::class
     ],
-    version = 16,
+    version = 17,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

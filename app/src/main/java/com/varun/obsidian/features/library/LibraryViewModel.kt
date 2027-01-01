@@ -8,8 +8,12 @@ import com.varun.obsidian.core.data.local.DownloadEntity
 import com.varun.obsidian.core.data.local.DownloadState
 import com.varun.obsidian.core.data.local.PlaylistEntity
 import com.varun.obsidian.core.data.repository.PlaylistRepository
+import com.varun.obsidian.core.data.repository.CollectionDownloadStatus
 import com.varun.obsidian.core.data.repository.DownloadRepository
+import com.varun.obsidian.core.data.repository.computeCollectionDownloadStatusFromFolder
 import com.varun.obsidian.core.data.repository.computeFolderActiveProgress
+import com.varun.obsidian.core.data.repository.downloadSourceIdForPlaylist
+import com.varun.obsidian.core.data.repository.findCollectionDownloadFolder
 import com.varun.obsidian.core.data.repository.SpotifyRepository
 import com.varun.obsidian.core.data.repository.YouTubePlaylistRepository
 import com.varun.obsidian.core.download.DownloadManager
@@ -35,6 +39,7 @@ data class LibraryUiState(
     val localFolders: List<LocalFolderItem> = LibraryViewModel.cachedLocalFolders,
     val activeDownloads: List<DownloadEntity> = emptyList(),
     val folderActiveProgress: Map<Long, Float> = emptyMap(),
+    val collectionDownloadStatuses: Map<Long, CollectionDownloadStatus> = emptyMap(),
     val localArtworkByUrl: Map<String, String> = emptyMap(),
     val hasStoragePermission: Boolean = false,
     val isLoading: Boolean = LibraryViewModel.cachedOnlinePlaylists.isEmpty(),
@@ -148,10 +153,11 @@ class LibraryViewModel @Inject constructor(
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
             combine(
                 downloadRepository.getAllDownloads(),
-                downloadRepository.getDownloadFolders()
-            ) { allDownloads, folders ->
-                Pair(allDownloads, folders)
-            }.collect { (allDownloads, folders) ->
+                downloadRepository.getDownloadFolders(),
+                playlistRepository.onlinePlaylists
+            ) { allDownloads, folders, onlinePlaylists ->
+                Triple(allDownloads, folders, onlinePlaylists)
+            }.collect { (allDownloads, folders, onlinePlaylists) ->
                 val active = allDownloads.filter {
                     it.status == DownloadState.DOWNLOADING.name || it.status == DownloadState.PENDING.name
                 }
@@ -181,10 +187,24 @@ class LibraryViewModel @Inject constructor(
                             )
                         }
                 }
+                val collectionStatuses = onlinePlaylists.associate { playlist ->
+                    val title = if (playlist.isLikedSongs) "Liked Songs" else playlist.name
+                    val folder = findCollectionDownloadFolder(
+                        folders = folders,
+                        sourceId = downloadSourceIdForPlaylist(playlist),
+                        title = title,
+                    )
+                    playlist.id to computeCollectionDownloadStatusFromFolder(
+                        folder = folder,
+                        activeProgress = folder?.let { folderProgress[it.id] } ?: 0f,
+                        expectedTrackCount = playlist.trackCount,
+                    )
+                }
                 _uiState.update {
                     it.copy(
                         activeDownloads = active,
                         folderActiveProgress = folderProgress,
+                        collectionDownloadStatuses = collectionStatuses,
                         localArtworkByUrl = artworkMap
                     )
                 }
@@ -313,7 +333,8 @@ class LibraryViewModel @Inject constructor(
             downloadRepository.enqueueBatchFolderDownload(
                 playlistName = playlist.name,
                 tracks = tracks,
-                onMessage = onMessage
+                onMessage = onMessage,
+                sourceId = downloadSourceIdForPlaylist(playlist)
             )
         }
     }

@@ -7,6 +7,7 @@ import com.varun.obsidian.theme.ObsidianLayout
 import com.varun.obsidian.theme.ObsidianChrome
 import com.varun.obsidian.theme.ReportLightDetailTint
 import com.varun.obsidian.core.ui.backdropSource
+import com.varun.obsidian.core.utils.keyedTracks
 import com.varun.obsidian.core.components.detailBackGlass
 import com.varun.obsidian.core.components.detailBackGlassSource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -80,6 +81,7 @@ fun RemotePlaylistScreen(
 ) {
     val viewModel: FolderViewModel = hiltViewModel()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val downloadStatus by viewModel.collectionDownloadState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var loadingTrackId by remember { mutableStateOf<String?>(null) }
@@ -128,10 +130,11 @@ fun RemotePlaylistScreen(
                     var query by remember { mutableStateOf("") }
                     val listState = rememberLazyListState()
 
-                    val filteredTracks = remember(state.tracks, query) {
-                        if (query.isBlank()) state.tracks
-                        else state.tracks.filter {
-                            it.title.contains(query, ignoreCase = true) || it.uploader.contains(query, ignoreCase = true)
+                    val keyedFilteredTracks = remember(state.tracks, query) {
+                        val keyed = keyedTracks(state.tracks) { it.videoId }
+                        if (query.isBlank()) keyed
+                        else keyed.filter {
+                            it.item.title.contains(query, ignoreCase = true) || it.item.uploader.contains(query, ignoreCase = true)
                         }
                     }
 
@@ -223,13 +226,14 @@ fun RemotePlaylistScreen(
                                             if (!searching) query = ""
                                         },
                                         onDownload = {
-                                            viewModel.downloadRemotePlaylist { msg ->
+                                            viewModel.downloadCollection("Playlist") { msg ->
                                                 scope.launch { snackbarHostState.showSnackbar(msg) }
                                             }
                                         },
                                         downloadEnabled = state.tracks.isNotEmpty() &&
                                             !state.isLoadingMore &&
-                                            !state.continuationIncomplete
+                                            !state.continuationIncomplete,
+                                        downloadState = downloadStatus
                                     )
                                 }
 
@@ -246,8 +250,9 @@ fun RemotePlaylistScreen(
                                     }
                                 }
 
-                                itemsIndexed(filteredTracks, key = { index, track -> "${track.videoId}_$index" }) { index, track ->
-                                    val itemKey = "${track.videoId}_$index"
+                                itemsIndexed(keyedFilteredTracks, key = { _, keyed -> "remote_${keyed.key}" }) { index, keyed ->
+                                    val track = keyed.item
+                                    val itemKey = "remote_${keyed.key}"
                                     Column(Modifier.elasticListOverscrollItem(listOverscroll, itemKey)) {
                                         CategoryTrackItem(
                                             index = index + 1,
@@ -268,7 +273,7 @@ fun RemotePlaylistScreen(
                                                 )
                                             }
                                         )
-                                        if (index < filteredTracks.lastIndex) {
+                                        if (index < keyedFilteredTracks.lastIndex) {
                                             HorizontalDivider(
                                                 modifier = Modifier.padding(start = 116.dp, end = 20.dp),
                                                 thickness = 0.5.dp,

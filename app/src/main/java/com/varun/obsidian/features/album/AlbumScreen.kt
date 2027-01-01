@@ -57,6 +57,7 @@ import com.varun.obsidian.core.components.SwipeToQueueContainer
 import com.varun.obsidian.core.components.TrackActionRow
 import com.varun.obsidian.core.components.TrackActionViewModel
 import com.varun.obsidian.core.components.LikeButton
+import com.varun.obsidian.core.components.CollectionDownloadButton
 import com.varun.obsidian.core.components.elasticListOverscrollItem
 import com.varun.obsidian.core.components.pressableScale
 import com.varun.obsidian.core.components.tapHapticClickable
@@ -66,6 +67,8 @@ import com.varun.obsidian.core.ui.LocalHazeState
 import com.varun.obsidian.core.ui.optimizedHazeEffect
 import com.varun.obsidian.core.utils.ArtworkUtils
 import com.varun.obsidian.core.utils.landscapeSafeHorizontalPadding
+import com.varun.obsidian.core.utils.keyedTracks
+import com.varun.obsidian.core.data.repository.CollectionDownloadStatus
 import com.varun.obsidian.features.category.FolderUiState
 import com.varun.obsidian.features.category.FolderViewModel
 import dev.chrisbanes.haze.HazeInputScale
@@ -118,6 +121,7 @@ fun AlbumScreen(
     val trackActionViewModel: TrackActionViewModel = hiltViewModel()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+    val downloadStatus by viewModel.collectionDownloadState.collectAsStateWithLifecycle()
     val currentTrackId = playbackState.currentMediaItem?.mediaId
     val isPlaybackPlaying = playbackState.isPlaying
     var loadingTrackId by remember { mutableStateOf<String?>(null) }
@@ -180,10 +184,11 @@ fun AlbumScreen(
                                 ?: playbackState.currentMediaItem?.mediaMetadata?.artworkUri?.toString()
                                 ?: ""
                         }
-                        val filteredTracks = remember(allTracks, query) {
-                            if (query.isBlank()) allTracks else allTracks.filter {
-                                it.title.contains(query, ignoreCase = true) ||
-                                it.uploader.contains(query, ignoreCase = true)
+                        val keyedFilteredTracks = remember(allTracks, query) {
+                            val keyed = keyedTracks(allTracks) { it.videoId }
+                            if (query.isBlank()) keyed else keyed.filter {
+                                it.item.title.contains(query, ignoreCase = true) ||
+                                it.item.uploader.contains(query, ignoreCase = true)
                             }
                         }
 
@@ -285,7 +290,16 @@ fun AlbumScreen(
                                             searching = !searching
                                             if (!searching) query = ""
                                         },
-                                        onArtistClick = onArtistClick
+                                        onArtistClick = onArtistClick,
+                                        onDownload = {
+                                            viewModel.downloadAlbum { msg ->
+                                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                                            }
+                                        },
+                                        downloadEnabled = state.tracks.isNotEmpty() &&
+                                            !state.isLoadingMore &&
+                                            !state.continuationIncomplete,
+                                        downloadState = downloadStatus
                                     )
                                 }
 
@@ -317,12 +331,13 @@ fun AlbumScreen(
 
                                 // Clean Numbered Tracklist with Chart-Style Features
                                 itemsIndexed(
-                                    items = filteredTracks,
-                                    key = { position, song -> "${song.videoId}_$position" }
-                                ) { position, song ->
+                                    items = keyedFilteredTracks,
+                                    key = { _, keyed -> "album_${keyed.key}" }
+                                ) { position, keyed ->
+                                    val song = keyed.item
                                     val trackNumber = position + 1
                                     val isCurrent = song.videoId == currentTrackId
-                                    val itemKey = "${song.videoId}_$position"
+                                    val itemKey = "album_${keyed.key}"
                                     Column(Modifier.elasticListOverscrollItem(listOverscroll, itemKey)) {
                                         AlbumTrackItem(
                                             index = trackNumber,
@@ -350,7 +365,7 @@ fun AlbumScreen(
                                             },
                                             trackActionViewModel = trackActionViewModel
                                         )
-                                        if (position < filteredTracks.lastIndex) {
+                                        if (position < keyedFilteredTracks.lastIndex) {
                                             HorizontalDivider(
                                                 modifier = Modifier.padding(start = 116.dp, end = 20.dp),
                                                 thickness = 0.5.dp,
@@ -495,6 +510,7 @@ internal fun ReleaseHeader(
     releaseResult: SearchResult? = null,
     onDownload: (() -> Unit)? = null,
     downloadEnabled: Boolean = true,
+    downloadState: CollectionDownloadStatus = CollectionDownloadStatus(),
 ) {
     ReleaseHeaderFrame(artHeight) {
             Text(
@@ -638,27 +654,15 @@ internal fun ReleaseHeader(
                         }
                     }
 
-                    // Download all Circle Button (online playlists only)
+                    // Shared collection download action (albums, playlists, charts)
                     onDownload?.let { download ->
-                        Box(
-                            modifier = Modifier
-                                .size(circleSize)
-                                .clip(CircleShape)
-                                .background(ObsidianChrome.detailInk.copy(alpha = if (downloadEnabled) 0.14f else 0.07f))
-                                .pressableScale(enabled = downloadEnabled, hapticsEnabled = false)
-                                .tapHapticClickable(
-                                    enabled = downloadEnabled,
-                                    onClick = download
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FileDownload,
-                                contentDescription = "Download all",
-                                tint = ObsidianChrome.detailInk.copy(alpha = if (downloadEnabled) 1f else 0.38f),
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        CollectionDownloadButton(
+                            status = downloadState,
+                            enabled = downloadEnabled,
+                            onClick = download,
+                            size = circleSize,
+                            iconSize = 22.dp,
+                        )
                     }
                 }
             }

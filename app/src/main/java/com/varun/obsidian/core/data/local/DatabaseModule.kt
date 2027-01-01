@@ -225,6 +225,13 @@ val MIGRATION_15_16 = object : Migration(15, 16) {
     }
 }
 
+/** v16 → v17: persistent identity for collection-backed download folders. */
+val MIGRATION_16_17 = object : Migration(16, 17) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL("ALTER TABLE `playlists` ADD COLUMN `sourceId` TEXT DEFAULT NULL")
+    }
+}
+
 @Module
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
@@ -237,7 +244,7 @@ object DatabaseModule {
             AppDatabase::class.java,
             "obsidian_db"
         )
-        .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+        .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
         // DATA PROTECTION: versions 1-3 are pre-release builds with no real user data.
         // v11 is a broken intermediate state (identity-hash mismatch) — safe to wipe
         // because the import tables it contained were brand-new and empty.

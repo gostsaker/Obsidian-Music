@@ -12,7 +12,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.sourceId
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
         ORDER BY p.isLikedSongs DESC, p.lastPlayedTimestamp DESC, p.id DESC
@@ -22,7 +22,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.sourceId
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
           AND (
@@ -46,7 +46,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.sourceId
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
           AND p.isLikedSongs = 0
@@ -68,7 +68,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.sourceId
         FROM playlists p 
         WHERE p.isDownloadFolder = 1 
         ORDER BY p.lastPlayedTimestamp DESC, p.id DESC
@@ -77,6 +77,15 @@ interface PlaylistDao {
 
     @Query("SELECT * FROM playlists WHERE isDownloadFolder = 1 AND LOWER(TRIM(name)) = LOWER(TRIM(:name)) LIMIT 1")
     suspend fun getDownloadFolderByName(name: String): PlaylistEntity?
+
+    @Query("SELECT * FROM playlists WHERE isDownloadFolder = 1 AND sourceId = :sourceId LIMIT 1")
+    suspend fun getDownloadFolderBySourceId(sourceId: String): PlaylistEntity?
+
+    @Query("SELECT * FROM playlists WHERE isDownloadFolder = 1 ORDER BY id")
+    suspend fun getDownloadFoldersSync(): List<PlaylistEntity>
+
+    @Query("UPDATE playlists SET sourceId = :sourceId WHERE id = :folderId")
+    suspend fun updateDownloadFolderSourceId(folderId: Long, sourceId: String?)
 
     @Query("SELECT * FROM playlists WHERE isDownloadFolder = 1 AND LOWER(TRIM(name)) = LOWER(TRIM(:name)) AND id != :excludeId LIMIT 1")
     suspend fun getOtherDownloadFolderByName(name: String, excludeId: Long): PlaylistEntity?
@@ -229,7 +238,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.sourceId
         FROM playlists p 
         WHERE p.id = :playlistId 
         LIMIT 1
@@ -353,7 +362,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.sourceId
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
           AND (
@@ -377,7 +386,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.sourceId
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
         ORDER BY p.isLikedSongs DESC, p.lastPlayedTimestamp DESC, p.id DESC

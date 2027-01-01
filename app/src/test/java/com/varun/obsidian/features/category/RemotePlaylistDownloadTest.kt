@@ -55,6 +55,25 @@ class RemotePlaylistDownloadTest {
         assertNull(remotePlaylistDownloadBlockReason(state()))
     }
 
+
+    @Test
+    fun albumDownloadUsesTheSameSharedLoadingGuardsWithAlbumWording() {
+        val album = state().copy(title = "Shared Title")
+        assertEquals(
+            "Album is still loading. Try again when all tracks are loaded.",
+            collectionDownloadBlockReason(album.copy(isLoadingMore = true), "Album"),
+        )
+        assertEquals(
+            "Album is incomplete. Retry loading before downloading.",
+            collectionDownloadBlockReason(album.copy(continuationIncomplete = true), "Album"),
+        )
+        assertNull(collectionDownloadBlockReason(album, "Album"))
+        assertEquals(
+            "No songs to download in 'Shared Title'.",
+            collectionDownloadBlockReason(album.copy(tracks = emptyList()), "Album"),
+        )
+    }
+
     @Test
     fun mapsRemoteTracksForBatchDownload() {
         val mapped = tracks.map(::remotePlaylistTrackEntity)

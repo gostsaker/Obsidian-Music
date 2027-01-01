@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.varun.obsidian.core.components.pressableScale
 import com.varun.obsidian.core.components.tapHapticClickable
+import com.varun.obsidian.core.components.CollectionDownloadButton
 import com.varun.obsidian.core.components.TrackActionRow
 import com.varun.obsidian.core.components.TrackActionViewModel
 import com.varun.obsidian.core.components.elasticListOverscrollItem
@@ -92,6 +93,7 @@ fun LikedSongsScreen(
     val context = LocalContext.current
     val tracks by viewModel.likedTracks.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val downloadStatus by viewModel.collectionDownloadState.collectAsStateWithLifecycle()
     var selectedTracks by remember { mutableStateOf(setOf<String>()) }
     var trackToDelete by remember { mutableStateOf<com.varun.obsidian.core.data.local.PlaylistTrackEntity?>(null) }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
@@ -293,27 +295,21 @@ fun LikedSongsScreen(
                             )
                         }
 
-                        // Download Circle Button
-                        Box(
-                            modifier = Modifier
-                                .size(circleSize)
-                                .clip(CircleShape)
-                            .background(ObsidianChrome.ink.copy(alpha = 0.14f))
-                            .pressableScale(hapticsEnabled = false)
-                            .tapHapticClickable {
+                        // Shared collection download action
+                        CollectionDownloadButton(
+                            status = downloadStatus,
+                            enabled = true,
+                            onClick = {
                                 viewModel.startBatchDownload { msg ->
                                     android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
                                 }
                             },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FileDownload,
-                                contentDescription = "Download Playlist",
-                                tint = ObsidianChrome.ink,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                            size = circleSize,
+                            iconSize = 22.dp,
+                            containerColor = ObsidianChrome.ink.copy(alpha = 0.14f),
+                            contentColor = ObsidianChrome.ink,
+                            contentDescription = "Download Playlist",
+                        )
                     }
                 }
             }
@@ -395,8 +391,9 @@ fun LikedSongsScreen(
         }
 
         // Track List (filtered by the scoped search when active)
-        itemsIndexed(filteredTracks, key = { index, track -> "${track.id}_$index" }) { index, track ->
-            val download = downloads.find { it.videoId == track.videoId }
+        val downloadsByVideoId = remember(downloads) { downloads.associateBy { it.videoId } }
+        itemsIndexed(filteredTracks, key = { _, track -> "liked_${track.id}" }) { index, track ->
+            val download = downloadsByVideoId[track.videoId]
             val searchResult = remember(track) {
                 SearchResult(
                     videoId = track.videoId,
@@ -405,7 +402,7 @@ fun LikedSongsScreen(
                     thumbnailUrl = track.thumbnailUrl
                 )
             }
-            Box(modifier = Modifier.elasticListOverscrollItem(listOverscroll, "${track.id}_$index")) {
+            Box(modifier = Modifier.elasticListOverscrollItem(listOverscroll, "liked_${track.id}")) {
                 SwipeToQueueContainer(
                     enabled = !isSelectionModeActive,
                     onSwipeToQueue = { trackActionViewModel.addToQueue(searchResult) },

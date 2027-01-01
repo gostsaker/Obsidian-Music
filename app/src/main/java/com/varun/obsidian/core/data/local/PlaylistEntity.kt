@@ -19,7 +19,13 @@ data class PlaylistEntity(
     val syncProgress: Int = 0,
     val syncTotal: Int = 0,
     val lastPlayedTimestamp: Long = 0,
-    val customCoverUri: String? = null
+    val customCoverUri: String? = null,
+    /**
+     * Stable identity of the online collection that created this download folder
+     * (for example "album:MPREb_..."). Null for manually created folders and
+     * folders created before v17. Used so same-title albums keep separate folders.
+     */
+    val sourceId: String? = null
 ) {
     internal fun canSyncSource(): Boolean {
         val tag = spotifyPlaylistId ?: return false

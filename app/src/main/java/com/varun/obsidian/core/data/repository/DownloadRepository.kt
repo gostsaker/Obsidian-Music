@@ -271,10 +271,6 @@ class DownloadRepository @Inject constructor(
         }
     }
 
-    private fun sanitizeFilename(name: String): String {
-        return name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().takeUnless { it.isBlank() || it == "." || it == ".." } ?: "Untitled"
-    }
-
     fun getDownloadFolders(): Flow<List<PlaylistEntity>> {
         return playlistDao.getDownloadFolders()
     }
@@ -301,6 +297,45 @@ class DownloadRepository @Inject constructor(
         return createDownloadFolder(cleanName)
     }
 
+    /**
+     * Finds or creates the folder for a collection download. [sourceId] is the stable
+     * online identity (for example "album:MPRE..."); folders with that identity are reused
+     * even after a rename, and same-title collections with a different identity get their own
+     * uniquely named folder on disk.
+     */
+    suspend fun getOrCreateCollectionDownloadFolder(name: String, sourceId: String?): Long =
+        folderSyncMutex.withLock {
+            val cleanName = name.trim()
+            if (cleanName.isBlank()) return@withLock -1L
+            val cleanSource = sourceId?.trim()?.takeIf { it.isNotBlank() }
+
+            if (cleanSource != null) {
+                playlistDao.getDownloadFolderBySourceId(cleanSource)?.let { return@withLock it.id }
+            }
+
+            val existingByName = playlistDao.getDownloadFolderByName(cleanName)
+            if (existingByName != null &&
+                (cleanSource == null || existingByName.sourceId == null || existingByName.sourceId == cleanSource)
+            ) {
+                if (cleanSource != null && existingByName.sourceId == null) {
+                    playlistDao.updateDownloadFolderSourceId(existingByName.id, cleanSource)
+                }
+                return@withLock existingByName.id
+            }
+
+            val existingFolders = playlistDao.getDownloadFoldersSync()
+            val uniqueName = nextAvailableDownloadFolderName(
+                baseName = cleanName,
+                existingNames = existingFolders.map { it.name },
+            )
+            val folder = PlaylistEntity(
+                name = uniqueName,
+                isDownloadFolder = true,
+                sourceId = cleanSource,
+            )
+            playlistDao.insertPlaylist(folder)
+        }
+
     suspend fun getDownloadFolderByName(name: String): PlaylistEntity? {
         return playlistDao.getDownloadFolderByName(name.trim())
     }
@@ -320,7 +355,7 @@ class DownloadRepository @Inject constructor(
     suspend fun deleteDownloadFolder(folderId: Long) = withContext(Dispatchers.IO + NonCancellable) {
         val playlist = playlistDao.getPlaylistByIdSync(folderId) ?: return@withContext
         check(playlist.isDownloadFolder)
-        val cleanPlaylistName = sanitizeFilename(playlist.name)
+        val cleanPlaylistName = sanitizeDownloadFolderName(playlist.name)
         val tracks = playlistDao.getTracksForPlaylistSync(folderId)
         val dm = downloadManagerProvider.get()
 
@@ -356,8 +391,8 @@ class DownloadRepository @Inject constructor(
      * synchronized so subsequent playback and deletion still locate every track.
      */
     suspend fun onDownloadFolderRenamed(folderId: Long, oldName: String, newName: String) = withContext(Dispatchers.IO + NonCancellable) {
-        val oldClean = sanitizeFilename(oldName)
-        val newClean = sanitizeFilename(newName)
+        val oldClean = sanitizeDownloadFolderName(oldName)
+        val newClean = sanitizeDownloadFolderName(newName)
         if (oldClean == newClean) return@withContext
         downloadManagerProvider.get().invalidateSafFolderCache(oldClean)
         downloadManagerProvider.get().invalidateSafFolderCache(newClean)
@@ -1014,7 +1049,8 @@ class DownloadRepository @Inject constructor(
     suspend fun enqueueBatchFolderDownload(
         playlistName: String,
         tracks: List<PlaylistTrackEntity>,
-        onMessage: ((String) -> Unit)? = null
+        onMessage: ((String) -> Unit)? = null,
+        sourceId: String? = null,
     ) = cancellationMutex.withLock {
         val assets = tracks.distinctBy { it.videoId }
         val missing = withContext(Dispatchers.IO) {
@@ -1031,8 +1067,14 @@ class DownloadRepository @Inject constructor(
         onMessage?.invoke(decision.message)
         if (assets.isEmpty() || (!decision.shouldEnqueue && missing.isNotEmpty())) return@withLock
 
-        val folderId = getOrCreateDownloadFolder(playlistName)
+        val folderId = getOrCreateCollectionDownloadFolder(playlistName, sourceId)
         if (folderId < 0L) return@withLock
+        val folder = playlistDao.getPlaylistByIdSync(folderId)
+        if (folder?.isDownloadFolder != true) {
+            ObsidianLog.w("DownloadRepository", "Batch download skipped for '$playlistName': folder $folderId is not a download folder")
+            return@withLock
+        }
+        val folderName = folder.name
         // A shared file needs membership in every requested folder, even when already stored.
         val folderReady = folderSyncMutex.withLock {
             if (playlistDao.getPlaylistByIdSync(folderId)?.isDownloadFolder != true) {
@@ -1055,7 +1097,7 @@ class DownloadRepository @Inject constructor(
             true
         }
         if (!folderReady) {
-            ObsidianLog.w("DownloadRepository", "Batch download skipped for '$playlistName': folder $folderId is not a download folder")
+            ObsidianLog.w("DownloadRepository", "Batch download skipped for '$folderName': folder $folderId is not a download folder")
             return@withLock
         }
         if (missing.isEmpty()) {
@@ -1068,7 +1110,7 @@ class DownloadRepository @Inject constructor(
         val dm = downloadManagerProvider.get()
         DownloadNotificationManager.prepareBatch(
             folderId = folderId,
-            folderName = playlistName,
+            folderName = folderName,
             tracks = missing.map { Triple(it.videoId, it.title, it.artist) },
         )
         for (track in missing) {
@@ -1078,7 +1120,7 @@ class DownloadRepository @Inject constructor(
                 title = track.title,
                 artist = track.artist,
                 thumbnailUrl = track.thumbnailUrl,
-                playlistName = playlistName,
+                playlistName = folderName,
                 folderId = folderId,
                 onComplete = { reconcileFolderSyncState(folderId) }
             )
